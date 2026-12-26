@@ -566,42 +566,19 @@ impl App {
             let r = (vw as f64 / p.w as f64).min(vh as f64 / p.h as f64);
             let (a, b) = ((p.w as f64 * r) as i32, (p.h as f64 * r) as i32);
             c.image(p, Box2((vw - a) / 2, top + (vh - b) / 2, a, b));
-            let badge = Box2(
-                16,
-                pad + 16,
-                if self.err.is_empty() { 210 } else { 336 },
-                34,
-            );
-            c.fill(badge, BG, 8);
-            c.text(
-                badge,
-                if self.err.is_empty() {
-                    "Preview · Loading original…"
-                } else {
-                    &self.err
-                },
-                14,
-                WHITE,
-                true,
-            );
-        } else if self.player.is_none() {
-            c.text(
-                Box2(0, 0, w, h),
-                if self.err.is_empty() {
-                    "Opening…"
-                } else {
-                    &self.err
-                },
-                17,
-                MUTED,
-                true,
-            )
+            if !self.load_failed {
+                let badge = Box2(16, pad + 16, 210, 34);
+                c.fill(badge, BG, 8);
+                c.text(badge, "Preview · Loading original…", 14, WHITE, true);
+            }
+        } else if self.player.is_none() && !self.load_failed {
+            c.text(Box2(0, 0, w, h), "Opening…", 17, MUTED, true)
         }
-        if self.player.is_none()
-            && self.pic.is_none()
-            && (!self.err.is_empty() || self.started.elapsed().as_secs() >= 2)
-        {
-            c.btn(Box2(w / 2 - 65, h / 2 + 32, 130, 40), Retry, "Retry   R", 2);
+        if self.load_failed {
+            let y = pad + 16;
+            c.fill(Box2(16, y, 260, 36), BG, 8);
+            c.text(Box2(28, y, 146, 36), &self.err, 14, MUTED, false);
+            c.btn(Box2(180, y + 2, 94, 32), Retry, "Retry   R", 3);
         }
         if !self.err.is_empty() && self.pic.is_some() {
             c.fill(Box2(16, pad + 16, 270, 36), SIDE, 8);

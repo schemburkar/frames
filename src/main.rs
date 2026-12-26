@@ -99,6 +99,7 @@ struct App {
     scaled: Option<std::sync::Arc<Pixels>>,
     requested: (i32, i32),
     err: String,
+    load_failed: bool,
     player: Option<IMFPMediaPlayer>,
     zoom: f64,
     pan: (i32, i32),
@@ -280,6 +281,7 @@ impl App {
             scaled: None,
             requested: (0, 0),
             err: String::new(),
+            load_failed: false,
             player: None,
             zoom: 0.,
             pan: (0, 0),
@@ -425,7 +427,10 @@ impl App {
                         self.preview = None;
                         self.pic = Some(p.into())
                     }
-                    Err(_) => self.err = "Original unavailable. Check the file or retry.".into(),
+                    Err(_) => {
+                        self.load_failed = true;
+                        self.err = "Original unavailable".into()
+                    }
                 }
             }
             media::Event::Thumb(id, p, t) if id == self.scan && !self.thumbs.contains_key(&p) => {
@@ -448,6 +453,7 @@ impl App {
         self.preview = None;
         self.scaled = None;
         self.requested = (0, 0);
+        self.load_failed = false;
         self.err.clear();
         self.zoom = 0.;
         self.pan = (0, 0);
@@ -485,7 +491,10 @@ impl App {
                     ShowWindow(self.child, SW_SHOWNA);
                     SetTimer(Some(self.hwnd), 2, 250, None);
                 }
-                Err(e) => self.err = format!("Cannot play this video   ·   {:?}", e.code()),
+                Err(_) => {
+                    self.load_failed = true;
+                    self.err = "Video unavailable".into()
+                }
             }
         } else {
             self.preview = self.thumbs.get(&p).and_then(|x| x.clone());
@@ -853,12 +862,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                     a.step(1)
                 }
             }
-            WM_TIMER if w.0 == 3 => {
-                a.receive();
-                if a.started.elapsed().as_secs() >= 2 {
-                    a.repaint()
-                }
-            }
+            WM_TIMER if w.0 == 3 => a.receive(),
             WM_MOVE | WM_DISPLAYCHANGE => {
                 a.hdr.refresh(msg == WM_DISPLAYCHANGE);
                 return false;
@@ -1146,6 +1150,26 @@ fn responsiveness() {
         .unwrap();
         let mut a = App::new(h).unwrap();
         a.scale = 1.25;
+        // Slow opens and fallback attempts must never put a button over the subject.
+        a.current = Some(PathBuf::from("slow.jpg"));
+        a.started = Instant::now() - std::time::Duration::from_secs(4);
+        for preview in [
+            None,
+            Some(Pixels {
+                w: 1,
+                h: 1,
+                data: vec![0; 4],
+            }),
+        ] {
+            a.preview = preview;
+            a.paint();
+            assert!(!a.hits.iter().any(|(_, act)| *act == Act::Retry));
+        }
+        a.accept(media::Event::Photo(a.serial, Err(E_FAIL.into())));
+        a.paint();
+        let retry = a.hits.iter().find(|(_, act)| *act == Act::Retry).unwrap().0;
+        assert!(retry.0 + retry.2 < 500 && retry.1 + retry.3 < 150);
+        a.back();
         let path = PathBuf::from(std::env::var_os("FRAMES_TEST_IMAGE").unwrap());
         let pump = |a: &mut App| {
             let mut msg = MSG::default();
