@@ -21,6 +21,7 @@ use windows::{
     core::{Result, *},
 };
 mod hdr;
+mod layout;
 mod loader;
 mod media;
 use media::*;
@@ -55,6 +56,10 @@ enum Act {
     Search,
     ClearSearch,
     Sort,
+    View,
+    Order(u8),
+    Style(bool),
+    Dismiss,
     Star,
     Details,
     Reveal,
@@ -81,6 +86,11 @@ struct App {
     search: bool,
     query: String,
     sort: u8,
+    menu: Option<Act>,
+    tiles: bool,
+    layout: layout::Layout,
+    ratios: Vec<f32>,
+    by_path: HashMap<PathBuf, usize>,
     stars: std::collections::BTreeSet<PathBuf>,
     info: bool,
     metadata: Vec<(u64, u64)>,
@@ -258,7 +268,12 @@ impl App {
             filter: 0,
             search: false,
             query: String::new(),
-            sort: 0,
+            sort: 1,
+            menu: None,
+            tiles: false,
+            layout: Default::default(),
+            ratios: vec![],
+            by_path: HashMap::new(),
             info: false,
             metadata: vec![],
             interval: 5,
@@ -334,7 +349,11 @@ impl App {
         self.search = false;
         self.query.clear();
         self.metadata.clear();
+        self.menu = None;
         self.files.clear();
+        self.by_path.clear();
+        self.ratios.clear();
+        self.layout = Default::default();
         self.list.clear();
         self.thumbs.clear();
         self.fifo.clear();
@@ -361,6 +380,7 @@ impl App {
         );
     }
     fn apply_filter(&mut self) {
+        self.layout.span = 0;
         let query = self.query.to_lowercase();
         self.list = self
             .files
@@ -407,6 +427,13 @@ impl App {
         match e {
             media::Event::Scan(id, v, n) if id == self.scan => {
                 (self.files, self.metadata) = v.into_iter().map(|(p, t, b)| (p, (t, b))).unzip();
+                self.ratios = vec![4. / 3.; self.files.len()];
+                self.by_path = self
+                    .files
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| (p.clone(), i))
+                    .collect();
                 self.errors = n;
                 self.busy = false;
                 self.apply_filter()
@@ -436,6 +463,15 @@ impl App {
             media::Event::Thumb(id, p, t) if id == self.scan && !self.thumbs.contains_key(&p) => {
                 self.bytes += t.as_ref().map_or(0, |v| v.data.len());
                 self.fifo.push_back(p.clone());
+                if let (Some(img), Some(&i)) = (&t, self.by_path.get(&p)) {
+                    let r = img.w as f32 / img.h as f32;
+                    if self.ratios[i] != r {
+                        self.ratios[i] = r;
+                        if self.tiles {
+                            self.layout.span = 0
+                        }
+                    }
+                }
                 self.thumbs.insert(p, t);
                 while self.bytes > 72 * 1024 * 1024 || self.fifo.len() > 800 {
                     if let Some(Some(v)) = self.thumbs.remove(&self.fifo.pop_front().unwrap()) {
@@ -626,6 +662,7 @@ impl App {
     }
     unsafe fn act(&mut self, a: Act) {
         use Act::*;
+        let menu = self.menu.take();
         match a {
             Hdr => {
                 self.hdr.enabled = !self.hdr.enabled;
@@ -643,8 +680,23 @@ impl App {
                 self.scroll = 0;
                 self.apply_filter()
             }
-            Sort => {
-                self.sort = (self.sort + 1) % 4;
+            Sort | View => {
+                if menu != Some(a) {
+                    self.menu = Some(a)
+                }
+            }
+            Dismiss => {}
+            Style(tiles) => {
+                if self.tiles != tiles {
+                    let anchor = self.layout.first(self.scroll);
+                    self.tiles = tiles;
+                    self.layout
+                        .arrange(self.layout.span, tiles, &self.list, &self.ratios);
+                    self.scroll = self.layout.cells.get(anchor).map_or(0, |b| b.1);
+                }
+            }
+            Order(i) => {
+                self.sort = i;
                 self.scroll = 0;
                 self.apply_filter()
             }
@@ -911,6 +963,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             }
             WM_LBUTTONDBLCLK if viewer && a.view.has(px, py) => a.act(Full),
             WM_MOUSEWHEEL if !a.help => {
+                a.menu = None;
                 let d = (w.0 >> 16) as i16 as i32;
                 if viewer {
                     if a.pic.is_some() {
@@ -949,7 +1002,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             WM_KEYDOWN => {
                 let key = VIRTUAL_KEY(w.0 as u16);
                 let ctrl = GetKeyState(VK_CONTROL.0 as _) < 0;
-                if a.help {
+                if a.menu.is_some() && key == VK_ESCAPE {
+                    a.act(Dismiss)
+                } else if a.help {
                     a.act(CloseHelp)
                 } else if !viewer && ctrl && key == VK_F {
                     a.act(Search)
@@ -1197,6 +1252,20 @@ fn responsiveness() {
             a.files.contains(&path)
         );
         assert!(!a.busy && !a.files.is_empty());
+        assert!(
+            a.list
+                .windows(2)
+                .all(|i| a.metadata[i[0]].0 >= a.metadata[i[1]].0)
+        );
+        assert!(!a.tiles);
+        a.act(Act::View);
+        a.paint();
+        assert!(a.hits.iter().any(|(_, act)| *act == Act::Style(true)));
+        a.act(Act::Style(true));
+        a.paint();
+        assert!(a.layout.tiles);
+        a.act(Act::Style(false));
+        a.paint();
         let original_count = a.files.len();
         if a.files.contains(&path) {
             a.folders.add(path.parent().unwrap().to_owned());
@@ -1320,7 +1389,7 @@ fn responsiveness() {
         a.stars.insert(path.clone());
         a.act(Act::Filter(3));
         assert_eq!(a.list.len(), 1);
-        a.act(Act::Sort);
+        a.act(Act::Order(3));
         a.paint();
         if let Some(video) = std::env::var_os("FRAMES_VIDEO") {
             a.load(PathBuf::from(video));

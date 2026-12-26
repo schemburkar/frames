@@ -314,8 +314,8 @@ impl App {
             },
             if self.filter == 3 { 1 } else { 0 },
         );
-        let sw = (span - 396).clamp(84, 294);
-        let sx = w - 146 - sw;
+        let sw = (span - 370).clamp(80, 294);
+        let sx = w - 122 - sw;
         let search_box = Box2(sx, 104, sw, 33);
         c.fill(search_box, if self.search { 0x39324f } else { CARD }, 8);
         c.hits.push((search_box, Search));
@@ -340,12 +340,26 @@ impl App {
         if clear {
             c.btn(Box2(sx + sw - 28, 106, 27, 29), ClearSearch, "\u{e711}", 0)
         }
+        let sort_box = Box2(w - 114, 104, 37, 33);
+        let view_box = Box2(w - 69, 104, 37, 33);
         c.btn(
-            Box2(w - 138, 104, 106, 33),
+            sort_box,
             Sort,
-            ["Folder order", "Newest first", "Oldest first", "Name A–Z"][self.sort as usize],
-            3,
+            "\u{e8cb}",
+            if self.menu == Some(Sort) { 1 } else { 3 },
         );
+        let view_hot = self.hover == Some(View) || self.menu == Some(View);
+        c.fill(view_box, if view_hot { 0x39324f } else { CARD }, 8);
+        let ink = if view_hot { LILAC } else { WHITE };
+        for (row, split) in (if self.tiles { [6, 10] } else { [8, 8] })
+            .into_iter()
+            .enumerate()
+        {
+            let y = 112 + row as i32 * 10;
+            c.fill(Box2(w - 60, y, split, 8), ink, 2);
+            c.fill(Box2(w - 60 + split + 2, y, 16 - split, 8), ink, 2);
+        }
+        c.hits.push((view_box, View));
         if self.list.is_empty() {
             let m = x + span / 2;
             let y = (h + 146) / 2;
@@ -395,22 +409,28 @@ impl App {
                 true,
             );
         } else {
-            let cols = ((span + 12) / 192).max(2);
-            let cw = (span + 12) / cols;
-            let tw = cw - 12;
-            let th = tw * 3 / 4;
-            let row = th + 46;
-            self.max = (((self.list.len() as i32 + cols - 1) / cols) * row - (h - 164)).max(0);
+            // Keep the top photo in place as new thumbnail dimensions arrive.
+            let anchor = self.layout.first(self.scroll);
+            let old = self.layout.cells.get(anchor).map(|b| b.1);
+            self.layout
+                .arrange(span, self.tiles, &self.list, &self.ratios);
+            if self.tiles && self.scroll > 0 {
+                if let (Some(top), Some(new)) = (old, self.layout.cells.get(anchor)) {
+                    self.scroll += new.1 - top;
+                }
+            }
+            self.max = (self.layout.height - (h - 164)).max(0);
             self.scroll = self.scroll.clamp(0, self.max);
             let save = SaveDC(c.dc);
             IntersectClipRect(c.dc, c.px(216), c.px(152), c.px(w), c.px(h));
             let mut jobs = vec![];
-            for i in (self.scroll / row * cols) as usize..self.list.len() {
-                let y = 159 + i as i32 / cols * row - self.scroll;
+            for i in self.layout.first(self.scroll)..self.list.len() {
+                let Box2(offset, top, tw, th) = self.layout.cells[i];
+                let y = 159 + top - self.scroll;
                 if y > h {
                     break;
                 }
-                let left = x + i as i32 % cols * cw;
+                let left = x + offset;
                 let b = Box2(left, y, tw, th);
                 let p = &self.files[self.list[i]];
                 let hot = c.hover == Some(Open(i));
@@ -418,9 +438,14 @@ impl App {
                     c.fill(Box2(left - 3, y - 3, tw + 6, th + 6), LILAC, 11)
                 }
                 if let Some(Some(img)) = self.thumbs.get(p) {
-                    c.card(img, b)
+                    if self.tiles && (0.28..=4.).contains(&(img.w as f32 / img.h as f32)) {
+                        let r = c.rect(b);
+                        c.image(img, Box2(r.left, r.top, r.right - r.left, r.bottom - r.top))
+                    } else {
+                        c.card(img, b)
+                    }
                 } else {
-                    c.fill(b, CARD, 8);
+                    c.fill(b, CARD, if self.tiles { 0 } else { 8 });
                     if !self.thumbs.contains_key(p) {
                         jobs.push(p.clone())
                     } else {
@@ -438,24 +463,58 @@ impl App {
                     );
                 }
                 if kind(p) == Some(true) {
-                    c.fill(Box2(left + 10, y + th - 38, 30, 28), BG, 7);
+                    c.fill(
+                        Box2(
+                            left + 10,
+                            if self.tiles { y + 8 } else { y + th - 38 },
+                            30,
+                            28,
+                        ),
+                        BG,
+                        7,
+                    );
                     c.text(
-                        Box2(left + 10, y + th - 38, 30, 28),
+                        Box2(
+                            left + 10,
+                            if self.tiles { y + 8 } else { y + th - 38 },
+                            30,
+                            28,
+                        ),
                         "\u{e768}",
                         13,
                         WHITE,
                         true,
                     )
                 }
-                c.text(
-                    Box2(left + 2, y + th + 3, tw - 4, 28),
-                    &name(p),
-                    13,
-                    if hot { WHITE } else { MUTED },
-                    false,
-                );
+                if self.tiles {
+                    if hot {
+                        let width = (tw - 12).min(240);
+                        c.fill(Box2(left + 6, y + th - 32, width, 26), BG, 5);
+                        c.text(
+                            Box2(left + 13, y + th - 32, width - 14, 26),
+                            &name(p),
+                            13,
+                            WHITE,
+                            false,
+                        );
+                    }
+                } else {
+                    c.text(
+                        Box2(left + 2, y + th + 3, tw - 4, 28),
+                        &name(p),
+                        13,
+                        if hot { WHITE } else { MUTED },
+                        false,
+                    );
+                }
+                let caption = if self.tiles { 0 } else { 30 };
                 c.hits.push((
-                    Box2(left, y.max(152), tw, (th + 30 - (152 - y).max(0)).max(0)),
+                    Box2(
+                        left,
+                        y.max(152),
+                        tw,
+                        (th + caption - (152 - y).max(0)).max(0),
+                    ),
                     Open(i),
                 ));
             }
@@ -474,6 +533,54 @@ impl App {
                     0x575766,
                     3,
                 )
+            }
+        }
+        if let Some(menu) = self.menu {
+            c.hits.clear();
+            c.hits.push((Box2(0, 0, w, h), Dismiss));
+            c.hits.push((sort_box, Sort));
+            c.hits.push((view_box, View));
+            let sorting = menu == Sort;
+            let left = if sorting { w - 285 } else { w - 240 };
+            let top = 143;
+            let height = if sorting { 211 } else { 131 };
+            c.fill(Box2(left - 1, top - 1, 210, height + 2), 0x454451, 13);
+            c.fill(Box2(left, top, 208, height), SIDE, 12);
+            c.text(
+                Box2(left + 16, top + 6, 175, 32),
+                if sorting { "Sort by" } else { "Gallery view" },
+                -13,
+                MUTED,
+                false,
+            );
+            let labels: &[&str] = if sorting {
+                &["Newest first", "Oldest first", "Name A–Z", "Folder order"]
+            } else {
+                &["Grid", "Tiles"]
+            };
+            for (i, label) in labels.iter().enumerate() {
+                let y = top + 41 + i as i32 * 40;
+                let (act, active) = if sorting {
+                    let n = (i as u8 + 1) % 4;
+                    (Order(n), self.sort == n)
+                } else {
+                    (Style(i == 1), self.tiles == (i == 1))
+                };
+                let row = Box2(left + 7, y, 194, 37);
+                if active || self.hover == Some(act) {
+                    c.fill(row, if active { 0x39324f } else { CARD }, 7)
+                }
+                c.text(
+                    Box2(left + 18, y, 145, 37),
+                    label,
+                    -14,
+                    if active { LILAC } else { WHITE },
+                    false,
+                );
+                if active {
+                    c.text(Box2(left + 165, y, 30, 37), "\u{e73e}", 14, LILAC, true)
+                }
+                c.hits.push((row, act))
             }
         }
         if self.help {
