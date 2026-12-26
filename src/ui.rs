@@ -230,13 +230,18 @@ impl App {
     }
     unsafe fn gallery(&mut self, c: &mut Canvas, w: i32, h: i32) {
         c.fill(Box2(0, 0, 216, h + 1), SIDE, 0);
-        for i in 0..4 {
-            c.fill(
-                Box2(25 + i % 2 * 15, 27 + i / 2 * 15, 12, 12),
-                [LILAC, 0xf5c5a4, 0x8471ce, LILAC][i as usize],
-                3,
-            )
-        }
+        let side = c.px(36);
+        DrawIconEx(
+            c.dc,
+            c.px(19),
+            c.px(21),
+            frames_icon(side),
+            side,
+            side,
+            0,
+            None,
+            DI_NORMAL,
+        );
         c.text(Box2(65, 17, 140, 44), "Frames", -24, WHITE, false);
         c.nav(
             87,

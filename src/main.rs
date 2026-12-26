@@ -1102,6 +1102,19 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
         DefWindowProcW(h, msg, w, l)
     }
 }
+unsafe fn frames_icon(size: i32) -> HICON {
+    let instance = HINSTANCE(GetModuleHandleW(None).unwrap_or_default().0);
+    let handle = LoadImageW(
+        Some(instance),
+        PCWSTR(1usize as *const u16),
+        IMAGE_ICON,
+        size,
+        size,
+        LR_SHARED,
+    )
+    .unwrap_or_default();
+    HICON(handle.0)
+}
 fn main() -> Result<()> {
     unsafe {
         let mut args = std::env::args_os().skip(1);
@@ -1123,6 +1136,7 @@ fn main() -> Result<()> {
             style: CS_DBLCLKS | CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(proc),
             hInstance: instance,
+            hIcon: frames_icon(GetSystemMetrics(SM_CXICON)),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             lpszClassName: class,
             ..Default::default()
@@ -1148,6 +1162,14 @@ fn main() -> Result<()> {
             DWMWA_USE_IMMERSIVE_DARK_MODE,
             (&1i32 as *const i32).cast(),
             4,
+        );
+        SendMessageW(
+            h,
+            WM_SETICON,
+            Some(WPARAM(ICON_SMALL as usize)),
+            Some(LPARAM(
+                frames_icon(GetSystemMetrics(SM_CXSMICON)).0 as isize,
+            )),
         );
         DragAcceptFiles(h, true);
         let mut a = App::new(h)?;
