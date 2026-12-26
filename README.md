@@ -1,6 +1,8 @@
 # Frames
 
-A native Rust gallery and viewer for Windows x64. Run `target\release\frames.exe` or choose the executable from Explorer’s **Open with** menu. Drop a file or folder on the window to open it. The app does not change Windows file associations.
+A native Rust gallery and viewer for Windows x64. Run `target\release\frames.exe` or choose the executable from Explorer’s **Open with** menu. Drop a file or folder on the window to open it. Running the portable build leaves your Windows defaults unchanged.
+
+To install or update Frames for your Windows account, close the installed copy, build the release executable and run `.\Register-Frames.ps1` from the project directory in PowerShell. It copies the build to `%LOCALAPPDATA%\Programs\Frames`, adds a Start menu shortcut and registers the supported photo types in **Open with** and **Default apps**. Your existing default viewer stays selected until you choose another one.
 
 ## Library
 
