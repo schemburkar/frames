@@ -16,7 +16,7 @@ fn inside(x: f32, y: f32, w: f32, h: f32, r: f32) -> bool {
 }
 
 // Two offset prints. The back print peeks out at the left and top.
-// On the front, two coloured folds form a landscape in the aperture.
+// On the front, five petals fan up from the lower edge of the frame.
 fn mark(x: f32, y: f32) -> Option<u32> {
     let (u, v) = (x - 45., y - 42.);
     let (a, b) = (u * 0.9703 - v * 0.2419, u * 0.2419 + v * 0.9703);
@@ -32,15 +32,24 @@ fn mark(x: f32, y: f32) -> Option<u32> {
                 mix(0x388dff, 0x9f53ff, t * 2. - 1.)
             });
         }
-        if (a - 13.).powi(2) + (b + 10.).powi(2) < 7.7 * 7.7 {
-            return Some(mix(0xffed81, 0xff9349, (b + 17.) / 15.));
-        }
-        let hill = |z: f32| (z * z + 13.).sqrt();
-        if b > hill(a - 16.) * 0.79 - 2. {
-            return Some(mix(0xb2a0ff, 0x6954ff, (b + 1.) / 27.));
-        }
-        if b > hill(a + 12.) * 0.99 - 10. {
-            return Some(mix(0x57ffd1, 0x00b6ba, (b + 7.) / 32.));
+        let (x, y) = (a + 4., 30. - b);
+        for (angle, length, width, tip, base) in [
+            (86f32, 48., 10., 0xffdb62, 0xff526c),
+            (48., 45., 10., 0xff9abe, 0xef458a),
+            (129., 41., 10., 0x44ffe0, 0x0295c3),
+            (8., 43., 9., 0xbe99ff, 0x6244fd),
+            (171., 39., 9., 0x59dfff, 0x316ced),
+        ] {
+            let (sin, cos) = angle.to_radians().sin_cos();
+            let t = (x * cos + y * sin) / length;
+            let d = (x * sin - y * cos).abs();
+            let r = 1. - ((t - 0.62) / 0.62).powi(2);
+            if t > 0.
+                && t < 1.
+                && d < width * (r.min(1. - ((t - 0.62) / 0.38).max(0.).powi(2))).sqrt()
+            {
+                return Some(mix(base, tip, t));
+            }
         }
         return Some(mix(0x151437, 0x322263, (b + 25.) / 50.));
     }
