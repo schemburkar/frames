@@ -1,0 +1,56 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Frames" Manufacturer="Frames contributors" Version="$(var.Version)"
+           Scope="perUser" UpgradeCode="F18BDA7D-E569-4BB2-BF73-64004BA85988" InstallerVersion="500">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Frames is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="FramesIcon" SourceFile="assets\frames.ico" />
+    <Property Id="ARPPRODUCTICON" Value="FramesIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/schemburkar/frames" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="UserPrograms" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Frames">
+          <Component Id="Viewer" Guid="4802A589-FB1F-4284-A8C8-1E67B23CA661">
+            <File Id="FramesExe" Name="frames.exe" Source="$(var.Exe)" />
+            <File Id="License" Source="LICENSE" Name="LICENSE.txt" />
+            <File Id="Notices" Source="$(var.Notices)" Name="ThirdPartyNotices.txt" />
+            <RegistryValue Root="HKCU" Key="Software\Frames\Installer" Name="Version" Type="string" Value="$(var.Version)" KeyPath="yes" />
+          </Component>
+          <Component Id="Registration" Guid="B98C5A3F-39FF-4F8C-A11A-2CF617DA5597">
+            <RegistryValue Root="HKCU" Key="Software\RegisteredApplications" Name="Frames" Type="string" Value="Software\Frames\Capabilities" KeyPath="yes" />
+            <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\frames.exe" Type="string" Value="[#FramesExe]" />
+            <RegistryKey Root="HKCU" Key="Software\Frames\Capabilities">
+              <RegistryValue Name="ApplicationName" Type="string" Value="Frames" />
+              <RegistryValue Name="ApplicationDescription" Type="string" Value="Browse photos in local and synced folders." />
+              <RegistryValue Name="ApplicationIcon" Type="string" Value="&quot;[#FramesExe]&quot;,0" />
+            </RegistryKey>
+            <RegistryValue Root="HKCU" Key="Software\Classes\Frames.Photo" Type="string" Value="Frames photo" />
+            <RegistryValue Root="HKCU" Key="Software\Classes\Applications\frames.exe" Name="FriendlyAppName" Type="string" Value="Frames" />
+            <?foreach Handler in Frames.Photo;Applications\frames.exe ?>
+              <RegistryKey Root="HKCU" Key="Software\Classes\$(var.Handler)">
+                <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#FramesExe]&quot;,0" />
+                <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#FramesExe]&quot; &quot;%1&quot;" />
+              </RegistryKey>
+            <?endforeach?>
+            <?foreach Ext in jpg;jpeg;jfif;png;bmp;tif;tiff;gif;webp;heic;heif;avif;dng;ico ?>
+              <RegistryValue Root="HKCU" Key="Software\Classes\Applications\frames.exe\SupportedTypes" Name=".$(var.Ext)" Type="string" Value="" />
+              <RegistryValue Root="HKCU" Key="Software\Classes\.$(var.Ext)\OpenWithProgids" Name="Frames.Photo" Type="string" Value="" />
+              <RegistryValue Root="HKCU" Key="Software\Frames\Capabilities\FileAssociations" Name=".$(var.Ext)" Type="string" Value="Frames.Photo" />
+            <?endforeach?>
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="Shortcut" Guid="14CFD236-C44F-4BEF-BD52-14E4F9704EB4">
+        <Shortcut Id="StartMenu" Name="Frames" Target="[#FramesExe]" WorkingDirectory="INSTALLFOLDER" Icon="FramesIcon" />
+        <RegistryValue Root="HKCU" Key="Software\Frames\Installer" Name="Shortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <Feature Id="Frames" Title="Frames" Level="1">
+      <ComponentRef Id="Viewer" />
+      <ComponentRef Id="Registration" />
+      <ComponentRef Id="Shortcut" />
+    </Feature>
+  </Package>
+</Wix>

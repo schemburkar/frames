@@ -23,3 +23,16 @@ cargo test --release --locked
 ```
 
 See the [README](README.md#integration-checks) for optional local photo and video checks. Test media and build outputs stay out of version control.
+
+## Installer and release files
+
+Use PowerShell 7, the .NET 10 SDK and the Windows build tools listed above. Install the pinned WiX tool once from the repository root.
+
+```powershell
+dotnet tool install wix --version 4.0.6 --tool-path target/wix --allow-roll-forward
+.\packaging\Release.ps1
+```
+
+The script remaps local paths, builds a release executable and packages it in a per-user MSI. Both downloads, third-party notices and checksums go into `target/dist/<version>`. Keep the WiX debug database local. The script does not sign or publish files.
+
+For development installs without MSI, close the installed copy before using `Register-Frames.ps1`. It registers a local release build under the same per-user installation path. Use one installation method at a time.

@@ -1,8 +1,14 @@
+<img src="assets/frames.png" width="88" alt="Frames icon">
+
 # Frames
 
-A native Rust gallery and viewer for Windows x64. Run `target\release\frames.exe` or choose the executable from Explorer’s **Open with** menu. Drop a file or folder on the window to open it. Running the portable build leaves your Windows defaults unchanged.
+A native photo and video gallery for Windows, built in Rust. Open a photo from Explorer and use the arrow keys to browse its neighbours, or bring your Pictures library and synced folders together in one gallery.
 
-To install or update Frames for your Windows account, close the installed copy, build the release executable and run `.\Register-Frames.ps1` from the project directory in PowerShell. It copies the build to `%LOCALAPPDATA%\Programs\Frames`, adds a Start menu shortcut and registers the supported photo types in **Open with** and **Default apps**. Your existing default viewer stays selected until you choose another one.
+**[Download Frames for Windows 11 x64](https://github.com/schemburkar/frames/releases/latest)**
+
+Choose the **MSI** for a per-user installation with a Start menu shortcut and Windows **Open with** integration. Choose the **portable EXE** to run Frames directly. Neither changes your default viewer. The first release is unsigned.
+
+Drop a file or folder onto Frames to get started. Press **F11** for full screen, **F5** for a slideshow and **1** for actual pixels.
 
 ## Library
 
