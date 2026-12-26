@@ -1,0 +1,825 @@
+use super::*;
+use Act::*;
+const BG: u32 = 0x111216;
+const SIDE: u32 = 0x191a20;
+const CARD: u32 = 0x24252e;
+const WHITE: u32 = 0xf5f5fa;
+const MUTED: u32 = 0xaaaab9;
+const LILAC: u32 = 0xbca9ff;
+fn rgb(c: u32) -> COLORREF {
+    COLORREF(c.swap_bytes() >> 8)
+}
+struct Canvas {
+    dc: HDC,
+    s: f64,
+    hits: Vec<(Box2, Act)>,
+    hover: Option<Act>,
+    fonts: HashMap<(i32, bool), HFONT>,
+}
+impl Canvas {
+    fn px(&self, n: i32) -> i32 {
+        (n as f64 * self.s).round() as _
+    }
+    fn rect(&self, Box2(x, y, w, h): Box2) -> RECT {
+        RECT {
+            left: self.px(x),
+            top: self.px(y),
+            right: self.px(x + w),
+            bottom: self.px(y + h),
+        }
+    }
+    unsafe fn fill(&self, b: Box2, c: u32, r: i32) {
+        let z = self.rect(b);
+        let brush = CreateSolidBrush(rgb(c));
+        if r == 0 {
+            FillRect(self.dc, &z, brush);
+        } else {
+            let old = SelectObject(self.dc, brush.into());
+            let pen = SelectObject(self.dc, GetStockObject(NULL_PEN));
+            RoundRect(
+                self.dc,
+                z.left,
+                z.top,
+                z.right + 1,
+                z.bottom + 1,
+                self.px(2 * r),
+                self.px(2 * r),
+            );
+            SelectObject(self.dc, old);
+            SelectObject(self.dc, pen);
+        }
+        DeleteObject(brush.into());
+    }
+    unsafe fn text(&mut self, b: Box2, t: &str, size: i32, c: u32, center: bool) {
+        let icon = t.starts_with('\u{e000}')
+            || t.chars()
+                .next()
+                .is_some_and(|v| ('\u{e001}'..='\u{f8ff}').contains(&v));
+        let h = self.px(size.abs());
+        let font = *self.fonts.entry((size, icon)).or_insert_with(|| {
+            CreateFontW(
+                -h,
+                0,
+                0,
+                0,
+                if size < 0 { 600 } else { 400 },
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                0,
+                if icon {
+                    w!("Segoe MDL2 Assets")
+                } else {
+                    w!("Segoe UI")
+                },
+            )
+        });
+        let old = SelectObject(self.dc, font.into());
+        SetTextColor(self.dc, rgb(c));
+        DrawTextW(
+            self.dc,
+            &mut t.encode_utf16().collect::<Vec<_>>(),
+            &mut self.rect(b),
+            DT_SINGLELINE
+                | DT_VCENTER
+                | DT_END_ELLIPSIS
+                | DT_NOPREFIX
+                | if center { DT_CENTER } else { DT_LEFT },
+        );
+        SelectObject(self.dc, old);
+    }
+    unsafe fn btn(&mut self, b: Box2, a: Act, t: &str, style: i32) {
+        let hot = self.hover == Some(a);
+        let color = match style {
+            2 => {
+                if hot {
+                    0xd4c7ff
+                } else {
+                    LILAC
+                }
+            }
+            1 => 0x39324f,
+            _ if hot => 0x33343e,
+            3 => CARD,
+            _ => 0,
+        };
+        if color != 0 {
+            self.fill(b, color, 8)
+        }
+        self.text(
+            b,
+            t,
+            if t.chars().count() == 1 { 17 } else { -14 },
+            match style {
+                2 => BG,
+                1 => LILAC,
+                _ => WHITE,
+            },
+            true,
+        );
+        self.hits.push((b, a))
+    }
+    unsafe fn image(&self, p: &Pixels, b: Box2) {
+        let Box2(x, y, w, h) = b;
+        StretchDIBits(
+            self.dc,
+            x,
+            y,
+            w,
+            h,
+            0,
+            0,
+            p.w,
+            p.h,
+            Some(p.data.as_ptr().cast()),
+            &p.info(),
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        );
+    }
+    unsafe fn card(&self, p: &Pixels, b: Box2) {
+        let z = self.rect(b);
+        let (w, h) = (z.right - z.left, z.bottom - z.top);
+        let k = (w as f64 / p.w as f64).max(h as f64 / p.h as f64);
+        let (a, d) = (
+            (p.w as f64 * k).ceil() as i32,
+            (p.h as f64 * k).ceil() as i32,
+        );
+        let region = CreateRoundRectRgn(
+            z.left,
+            z.top,
+            z.right + 1,
+            z.bottom + 1,
+            self.px(16),
+            self.px(16),
+        );
+        let save = SaveDC(self.dc);
+        ExtSelectClipRgn(self.dc, Some(region), RGN_AND);
+        self.image(p, Box2(z.left + (w - a) / 2, z.top + (h - d) / 2, a, d));
+        RestoreDC(self.dc, save);
+        DeleteObject(region.into());
+    }
+    unsafe fn nav(&mut self, y: i32, icon: &str, label: &str, a: Act, active: bool) {
+        let b = Box2(14, y, 188, 42);
+        if active || self.hover == Some(a) {
+            self.fill(b, if active { 0x352f48 } else { CARD }, 8)
+        }
+        let c = if active { LILAC } else { WHITE };
+        self.text(Box2(22, y, 34, 42), icon, 17, c, true);
+        self.text(
+            Box2(62, y, if matches!(a, Root(_)) { 105 } else { 134 }, 42),
+            label,
+            -14,
+            c,
+            false,
+        );
+        self.hits.push((b, a))
+    }
+}
+impl App {
+    pub unsafe fn paint(&mut self) {
+        let mut ps = PAINTSTRUCT::default();
+        let dst = BeginPaint(self.hwnd, &mut ps);
+        let mut r = RECT::default();
+        GetClientRect(self.hwnd, &mut r);
+        let dc = CreateCompatibleDC(Some(dst));
+        let bm = CreateCompatibleBitmap(dst, r.right, r.bottom);
+        let old = SelectObject(dc, bm.into());
+        SetBkMode(dc, TRANSPARENT);
+        SetStretchBltMode(dc, HALFTONE);
+        SetBrushOrgEx(dc, 0, 0, None);
+        let mut c = Canvas {
+            dc,
+            s: self.scale,
+            hits: vec![],
+            hover: self.hover,
+            fonts: HashMap::new(),
+        };
+        let (w, h) = (r.right, r.bottom);
+        let (w, h) = if self.scale == 1. {
+            (w, h)
+        } else {
+            (
+                (r.right as f64 / self.scale).round() as i32,
+                (r.bottom as f64 / self.scale).round() as i32,
+            )
+        };
+        c.fill(
+            Box2(0, 0, w + 2, h + 2),
+            if self.current.is_some() { 0x090a0d } else { BG },
+            0,
+        );
+        if self.current.is_some() {
+            self.viewer(&mut c, w, h)
+        } else {
+            self.gallery(&mut c, w, h)
+        }
+        self.hits = c.hits;
+        BitBlt(dst, 0, 0, r.right, r.bottom, Some(dc), 0, 0, SRCCOPY);
+        for f in c.fonts.values() {
+            DeleteObject((*f).into());
+        }
+        SelectObject(dc, old);
+        DeleteObject(bm.into());
+        DeleteDC(dc);
+        EndPaint(self.hwnd, &ps);
+    }
+    unsafe fn gallery(&mut self, c: &mut Canvas, w: i32, h: i32) {
+        c.fill(Box2(0, 0, 216, h + 1), SIDE, 0);
+        for i in 0..4 {
+            c.fill(
+                Box2(25 + i % 2 * 15, 27 + i / 2 * 15, 12, 12),
+                [LILAC, 0xf5c5a4, 0x8471ce, LILAC][i as usize],
+                3,
+            )
+        }
+        c.text(Box2(65, 17, 140, 44), "Frames", -24, WHITE, false);
+        c.nav(
+            87,
+            "\u{e80a}",
+            "Library",
+            All,
+            self.source.is_none() && self.temporary.is_none(),
+        );
+        c.nav(135, "\u{e8e5}", "Open file", File, false);
+        c.text(Box2(26, 199, 134, 32), "FOLDERS", -12, MUTED, false);
+        c.btn(Box2(165, 197, 34, 34), Add, "\u{e710}", 0);
+        let n = ((h - 326) / 44).max(1);
+        self.side_scroll = self
+            .side_scroll
+            .clamp(0, (self.folders.active.len() as i32 - n).max(0));
+        for (j, p) in self
+            .folders
+            .active
+            .iter()
+            .enumerate()
+            .skip(self.side_scroll as _)
+            .take(n as _)
+        {
+            let y = 242 + (j as i32 - self.side_scroll) * 44;
+            c.nav(y, "\u{e8b7}", &name(p), Root(j), self.source == Some(j));
+            c.btn(Box2(168, y + 6, 30, 30), Remove(j), "\u{e711}", 0);
+        }
+        if self.folders.active.is_empty() {
+            c.nav(242, "\u{e8b7}", "Add folder", Add, false)
+        }
+        c.nav(h - 62, "\u{e765}", "Shortcuts", Help, self.help);
+        let x = 248;
+        let span = w - x - 32;
+        let title = self
+            .temporary
+            .as_ref()
+            .or_else(|| self.source.and_then(|i| self.folders.active.get(i)))
+            .map_or("Library".into(), |p| name(p));
+        c.text(Box2(x, 20, span - 270, 46), &title, -30, WHITE, false);
+        let status = if !self.err.is_empty() {
+            self.err.clone()
+        } else if self.busy {
+            "Looking for photos and videos…".into()
+        } else if self.errors > 0 {
+            format!(
+                "{} items   ·   {} folders unavailable",
+                self.list.len(),
+                self.errors
+            )
+        } else {
+            format!("{} items", self.list.len())
+        };
+        c.text(Box2(x, 65, span, 22), &status, 14, MUTED, false);
+        c.btn(Box2(w - 296, 32, 38, 38), Refresh, "\u{e72c}", 0);
+        if !self.list.is_empty() {
+            c.btn(Box2(w - 248, 32, 98, 38), Slide, "Slideshow", 3)
+        }
+        c.btn(Box2(w - 140, 32, 108, 38), Add, "Add folder", 2);
+        for (i, label) in ["All", "Photos", "Videos"].iter().enumerate() {
+            let b = [(0, 52), (60, 78), (146, 78)][i];
+            c.btn(
+                Box2(x + b.0, 104, b.1, 33),
+                Filter(i as u8),
+                label,
+                if self.filter == i as u8 { 1 } else { 0 },
+            )
+        }
+        c.btn(
+            Box2(x + 232, 104, 38, 33),
+            Filter(3),
+            if self.filter == 3 {
+                "\u{eb52}"
+            } else {
+                "\u{eb51}"
+            },
+            if self.filter == 3 { 1 } else { 0 },
+        );
+        let sw = (span - 396).clamp(84, 294);
+        let sx = w - 146 - sw;
+        let search_box = Box2(sx, 104, sw, 33);
+        c.fill(search_box, if self.search { 0x39324f } else { CARD }, 8);
+        c.hits.push((search_box, Search));
+        c.text(Box2(sx + 4, 104, 26, 33), "\u{e721}", 14, LILAC, true);
+        let input = if self.query.is_empty() && !self.search {
+            if sw >= 155 {
+                "Search   Ctrl+F".into()
+            } else {
+                "Search".into()
+            }
+        } else {
+            format!("{}{}", self.query, if self.search { "|" } else { "" })
+        };
+        let clear = self.search || !self.query.is_empty();
+        c.text(
+            Box2(sx + 31, 104, sw - if clear { 60 } else { 35 }, 33),
+            &input,
+            14,
+            if clear { WHITE } else { MUTED },
+            false,
+        );
+        if clear {
+            c.btn(Box2(sx + sw - 28, 106, 27, 29), ClearSearch, "\u{e711}", 0)
+        }
+        c.btn(
+            Box2(w - 138, 104, 106, 33),
+            Sort,
+            ["Folder order", "Newest first", "Oldest first", "Name A–Z"][self.sort as usize],
+            3,
+        );
+        if self.list.is_empty() {
+            let m = x + span / 2;
+            let y = (h + 146) / 2;
+            c.fill(Box2(m - 48, y - 119, 82, 66), 0x494162, 12);
+            c.fill(Box2(m - 34, y - 106, 82, 66), LILAC, 12);
+            c.text(
+                Box2(m - 34, y - 106, 82, 66),
+                "\u{eb9f}",
+                39,
+                0x332354,
+                true,
+            );
+            let empty = self.folders.active.is_empty() && self.temporary.is_none();
+            c.text(
+                Box2(x, y - 20, span, 40),
+                if self.busy {
+                    "Reading folders…"
+                } else if empty {
+                    "Your library starts here"
+                } else {
+                    "No matching media"
+                },
+                -25,
+                WHITE,
+                true,
+            );
+            c.text(
+                Box2(x, y + 24, span, 26),
+                if self.filter == 3 {
+                    "Press F while viewing a photo or video to save it here."
+                } else if !self.query.is_empty() {
+                    "Try a different name or press Esc to clear your search."
+                } else {
+                    "Drop a photo, video or folder here to get started."
+                },
+                15,
+                MUTED,
+                true,
+            );
+            c.btn(Box2(m - 122, y + 72, 114, 40), File, "Open file", 3);
+            c.btn(Box2(m + 4, y + 72, 118, 40), Add, "Add folder", 2);
+            c.text(
+                Box2(x, y + 135, span, 24),
+                "Local folders and synced drives work offline with downloaded files.",
+                13,
+                MUTED,
+                true,
+            );
+        } else {
+            let cols = ((span + 12) / 192).max(2);
+            let cw = (span + 12) / cols;
+            let tw = cw - 12;
+            let th = tw * 3 / 4;
+            let row = th + 46;
+            self.max = (((self.list.len() as i32 + cols - 1) / cols) * row - (h - 164)).max(0);
+            self.scroll = self.scroll.clamp(0, self.max);
+            let save = SaveDC(c.dc);
+            IntersectClipRect(c.dc, c.px(216), c.px(152), c.px(w), c.px(h));
+            let mut jobs = vec![];
+            for i in (self.scroll / row * cols) as usize..self.list.len() {
+                let y = 159 + i as i32 / cols * row - self.scroll;
+                if y > h {
+                    break;
+                }
+                let left = x + i as i32 % cols * cw;
+                let b = Box2(left, y, tw, th);
+                let p = &self.files[self.list[i]];
+                let hot = c.hover == Some(Open(i));
+                if hot {
+                    c.fill(Box2(left - 3, y - 3, tw + 6, th + 6), LILAC, 11)
+                }
+                if let Some(Some(img)) = self.thumbs.get(p) {
+                    c.card(img, b)
+                } else {
+                    c.fill(b, CARD, 8);
+                    if !self.thumbs.contains_key(p) {
+                        jobs.push(p.clone())
+                    } else {
+                        c.text(b, "\u{eb9f}", 28, MUTED, true)
+                    }
+                }
+                if self.stars.contains(p) {
+                    c.fill(Box2(left + tw - 38, y + 8, 30, 28), BG, 8);
+                    c.text(
+                        Box2(left + tw - 38, y + 8, 30, 28),
+                        "\u{eb52}",
+                        15,
+                        LILAC,
+                        true,
+                    );
+                }
+                if kind(p) == Some(true) {
+                    c.fill(Box2(left + 10, y + th - 38, 30, 28), BG, 7);
+                    c.text(
+                        Box2(left + 10, y + th - 38, 30, 28),
+                        "\u{e768}",
+                        13,
+                        WHITE,
+                        true,
+                    )
+                }
+                c.text(
+                    Box2(left + 2, y + th + 3, tw - 4, 28),
+                    &name(p),
+                    13,
+                    if hot { WHITE } else { MUTED },
+                    false,
+                );
+                c.hits.push((
+                    Box2(left, y.max(152), tw, (th + 30 - (152 - y).max(0)).max(0)),
+                    Open(i),
+                ));
+            }
+            self.pool.replace(true, self.scan, jobs);
+            RestoreDC(c.dc, save);
+            if self.max > 0 {
+                let size = ((h - 160) * (h - 160) / (h - 160 + self.max)).max(24);
+                c.fill(
+                    Box2(
+                        w - 11,
+                        155 + ((h - 160 - size) as i64 * self.scroll as i64 / self.max as i64)
+                            as i32,
+                        5,
+                        size,
+                    ),
+                    0x575766,
+                    3,
+                )
+            }
+        }
+        if self.help {
+            c.hits.clear();
+            c.hits.push((Box2(0, 0, w, h), CloseHelp));
+            let l = w / 2 - 225;
+            let t = h / 2 - 220;
+            c.fill(Box2(l - 1, t - 1, 452, 442), 0x555268, 16);
+            c.fill(Box2(l, t, 450, 440), SIDE, 16);
+            c.text(
+                Box2(l + 28, t + 16, 330, 42),
+                "Keyboard shortcuts",
+                -22,
+                WHITE,
+                false,
+            );
+            c.btn(Box2(l + 390, t + 18, 36, 36), CloseHelp, "\u{e711}", 0);
+            for (i, (key, action)) in [
+                ("Ctrl + O  /  Ctrl + L", "Open file  /  Add folder"),
+                ("Ctrl + F", "Search library"),
+                ("F  /  I  /  E", "Favorite  /  Info  /  Explorer"),
+                ("←   →", "Previous  /  Next"),
+                ("F11  /  Double-click", "Toggle full screen"),
+                ("F5", "Start or stop slideshow"),
+                ("Space  /  M", "Play or pause  /  Mute"),
+                ("Ctrl + ← →  /  ↑ ↓", "Seek 5 seconds  /  Volume"),
+                ("Wheel  /  Drag", "Zoom  /  Pan"),
+                ("0  /  1", "Fit  /  Actual pixels"),
+                ("Esc", "Exit full screen or viewer"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let y = t + 64 + 33 * i as i32;
+                c.text(Box2(l + 28, y, 165, 34), key, -14, LILAC, false);
+                c.text(Box2(l + 200, y, 240, 34), action, 14, WHITE, false)
+            }
+        }
+    }
+    unsafe fn viewer(&mut self, c: &mut Canvas, w: i32, h: i32) {
+        let full = self.full.is_some();
+        let pad = if full { 0 } else { 58 };
+        let bottom = if full { 0 } else { 68 };
+        self.view = Box2(0, c.px(pad), c.px(w), c.px(h - pad - bottom).max(1));
+        let Box2(_, top, vw, vh) = self.view;
+        let k = self.ratio();
+        if let Some(p) = &self.pic {
+            let (a, b) = (
+                (p.w as f64 * k).round() as i32,
+                (p.h as f64 * k).round() as i32,
+            );
+            let (mx, my) = (((a - vw + 1) / 2).max(0), ((b - vh + 1) / 2).max(0));
+            self.pan = (self.pan.0.clamp(-mx, mx), self.pan.1.clamp(-my, my));
+            let dest = Box2(
+                (vw - a) / 2 + self.pan.0,
+                top + (vh - b) / 2 + self.pan.1,
+                a,
+                b,
+            );
+            let fitted = self.scaled.as_ref().filter(|v| v.w == a && v.h == b);
+            if self.info
+                || (a < p.w && b < p.h && fitted.is_none() && a as i64 * b as i64 <= 16_000_000)
+            {
+                self.hdr.hide()
+            } else {
+                self.hdr.update(
+                    self.serial,
+                    self.current.as_ref().unwrap(),
+                    fitted.unwrap_or(p),
+                    dest,
+                    self.view,
+                );
+            }
+            if a > 0 && b > 0 && a < p.w && b < p.h && a as i64 * b as i64 <= 16_000_000 {
+                if self.requested != (a, b) {
+                    self.requested = (a, b);
+                    self.pool.scale(self.serial, p.clone(), a, b)
+                }
+                if let Some(cache) = self.scaled.as_ref().filter(|v| v.w == a && v.h == b) {
+                    c.image(cache, dest)
+                } else {
+                    // Temporary source draw while Lanczos runs off-thread.
+                    SetStretchBltMode(c.dc, COLORONCOLOR);
+                    c.image(p, dest);
+                }
+            } else {
+                c.image(p, dest)
+            }
+        } else if let Some(p) = &self.preview {
+            let r = (vw as f64 / p.w as f64).min(vh as f64 / p.h as f64);
+            let (a, b) = ((p.w as f64 * r) as i32, (p.h as f64 * r) as i32);
+            c.image(p, Box2((vw - a) / 2, top + (vh - b) / 2, a, b));
+            let badge = Box2(
+                16,
+                pad + 16,
+                if self.err.is_empty() { 210 } else { 336 },
+                34,
+            );
+            c.fill(badge, BG, 8);
+            c.text(
+                badge,
+                if self.err.is_empty() {
+                    "Preview · Loading original…"
+                } else {
+                    &self.err
+                },
+                14,
+                WHITE,
+                true,
+            );
+        } else if self.player.is_none() {
+            c.text(
+                Box2(0, 0, w, h),
+                if self.err.is_empty() {
+                    "Opening…"
+                } else {
+                    &self.err
+                },
+                17,
+                MUTED,
+                true,
+            )
+        }
+        if self.player.is_none()
+            && self.pic.is_none()
+            && (!self.err.is_empty() || self.started.elapsed().as_secs() >= 2)
+        {
+            c.btn(Box2(w / 2 - 65, h / 2 + 32, 130, 40), Retry, "Retry   R", 2);
+        }
+        if !self.err.is_empty() && self.pic.is_some() {
+            c.fill(Box2(16, pad + 16, 270, 36), SIDE, 8);
+            c.text(Box2(16, pad + 16, 270, 36), &self.err, 14, WHITE, true)
+        }
+        if self.info && self.player.is_none() {
+            let p = self.current.as_ref().unwrap();
+            let (time, size) = self
+                .list
+                .get(self.index)
+                .filter(|&&i| &self.files[i] == p)
+                .map(|&i| self.metadata[i])
+                .unwrap_or_default();
+            let stamp = FILETIME {
+                dwLowDateTime: time as u32,
+                dwHighDateTime: (time >> 32) as u32,
+            };
+            let mut local = FILETIME::default();
+            let mut dt = SYSTEMTIME::default();
+            let modified = if time != 0
+                && FileTimeToLocalFileTime(&stamp, &mut local).is_ok()
+                && FileTimeToSystemTime(&local, &mut dt).is_ok()
+            {
+                format!(
+                    "{:04}-{:02}-{:02}   {:02}:{:02}",
+                    dt.wYear, dt.wMonth, dt.wDay, dt.wHour, dt.wMinute
+                )
+            } else {
+                "—".into()
+            };
+            let l = w - 342;
+            let t = pad + 16;
+            c.fill(Box2(l - 1, t - 1, 327, 364), 0x49455b, 14);
+            c.fill(Box2(l, t, 325, 362), SIDE, 14);
+            c.text(
+                Box2(l + 20, t + 10, 224, 42),
+                "File details",
+                -19,
+                WHITE,
+                false,
+            );
+            c.btn(Box2(l + 275, t + 12, 34, 34), Details, "\u{e711}", 0);
+            let dims = self
+                .pic
+                .as_ref()
+                .map(|im| format!("{} × {} px   ·   {:.2} MB", im.w, im.h, size as f64 / 1e6))
+                .unwrap_or("Loading…".into());
+            for (i, (label, value)) in [
+                ("Name", name(p)),
+                ("Dimensions and size", dims),
+                ("Modified", modified),
+                ("Folder", p.parent().unwrap_or(p).display().to_string()),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let y = t + 56 + i as i32 * 60;
+                c.text(Box2(l + 20, y, 285, 20), label, 13, MUTED, false);
+                c.text(Box2(l + 20, y + 20, 285, 26), value, -15, WHITE, false)
+            }
+            c.btn(
+                Box2(l + 20, t + 305, 285, 37),
+                Reveal,
+                "Show in File Explorer",
+                3,
+            )
+        }
+        if full {
+            return;
+        }
+        c.fill(Box2(0, 0, w + 1, 58), SIDE, 0);
+        c.fill(Box2(0, h - 68, w + 1, 70), SIDE, 0);
+        c.btn(Box2(14, 10, 44, 38), Back, "\u{e72b}", 0);
+        c.text(
+            Box2(70, 0, w - 558, 58),
+            &name(self.current.as_ref().unwrap()),
+            -15,
+            WHITE,
+            false,
+        );
+        let fav = self.stars.contains(self.current.as_ref().unwrap());
+        c.btn(
+            Box2(w - 487, 10, 38, 38),
+            Star,
+            if fav { "\u{eb52}" } else { "\u{eb51}" },
+            if fav { 1 } else { 0 },
+        );
+        if self.player.is_none() {
+            c.btn(
+                Box2(w - 444, 10, 38, 38),
+                Details,
+                "\u{e946}",
+                if self.info { 1 } else { 0 },
+            )
+        }
+        c.btn(
+            Box2(w - 400, 10, 45, 38),
+            Speed,
+            &format!("{}s", self.interval),
+            3,
+        );
+        c.text(
+            Box2(w - 355, 0, 110, 58),
+            &format!("{} / {}", self.index + 1, self.list.len().max(1)),
+            14,
+            MUTED,
+            true,
+        );
+        c.btn(
+            Box2(w - 239, 10, 115, 38),
+            Slide,
+            if self.slide {
+                "Stop slides"
+            } else {
+                "Slideshow"
+            },
+            if self.slide { 1 } else { 3 },
+        );
+        c.btn(Box2(w - 114, 10, 100, 38), Full, "Full screen", 3);
+        let y = h - 54;
+        c.btn(Box2(16, y, 42, 40), Prev, "\u{e76b}", 3);
+        c.btn(Box2(66, y, 42, 40), Next, "\u{e76c}", 3);
+        if let Some(p) = &self.pic {
+            c.text(
+                Box2(126, y, 150, 40),
+                &format!("{} × {}", p.w, p.h),
+                14,
+                MUTED,
+                false,
+            );
+            if self.hdr.available() {
+                c.btn(
+                    Box2(277, y, 94, 40),
+                    Hdr,
+                    if !self.hdr.enabled {
+                        "HDR off"
+                    } else if self.hdr.active {
+                        "HDR"
+                    } else {
+                        "Auto HDR"
+                    },
+                    if self.hdr.active { 1 } else { 3 },
+                );
+            }
+            c.btn(Box2(w - 350, y, 40, 40), Out, "\u{e738}", 0);
+            c.text(
+                Box2(w - 310, y, 78, 40),
+                &format!("{:.0}%", k * 100.),
+                -14,
+                WHITE,
+                true,
+            );
+            c.btn(Box2(w - 232, y, 40, 40), In, "\u{e710}", 0);
+            c.btn(
+                Box2(w - 174, y, 70, 40),
+                Fit,
+                "Fit",
+                if self.zoom == 0. { 1 } else { 3 },
+            );
+            c.btn(
+                Box2(w - 96, y, 76, 40),
+                Actual,
+                "1 : 1",
+                if self.zoom == 1. { 1 } else { 3 },
+            );
+        } else if let Some(v) = &self.player {
+            c.btn(
+                Box2(125, y, 44, 40),
+                Play,
+                if v.GetState().ok() == Some(MFP_MEDIAPLAYER_STATE_PLAYING) {
+                    "\u{e769}"
+                } else {
+                    "\u{e768}"
+                },
+                2,
+            );
+            let (pos, total) = self.times();
+            let len = w - 465;
+            c.fill(Box2(192, y + 18, len, 5), 0x494955, 2);
+            c.fill(
+                Box2(
+                    192,
+                    y + 18,
+                    (len as f64 * pos as f64 / total.max(1) as f64) as _,
+                    5,
+                ),
+                LILAC,
+                2,
+            );
+            c.hits.push((Box2(192, y, len, 40), Seek));
+            let time = |x: i64| format!("{}:{:02}", x / 600000000, x / 10000000 % 60);
+            c.text(
+                Box2(w - 270, y, 154, 40),
+                &format!("{} / {}", time(pos), time(total)),
+                14,
+                WHITE,
+                true,
+            );
+            c.text(
+                Box2(w - 115, y, 50, 40),
+                &format!("{:.0}%", v.GetVolume().unwrap_or(1.) * 100.),
+                13,
+                MUTED,
+                true,
+            );
+            c.btn(
+                Box2(w - 64, y, 44, 40),
+                Mute,
+                if v.GetMute().unwrap_or_default().as_bool() {
+                    "\u{e74f}"
+                } else {
+                    "\u{e767}"
+                },
+                0,
+            )
+        }
+    }
+}
+use windows::Win32::{
+    Storage::FileSystem::FileTimeToLocalFileTime, System::Time::FileTimeToSystemTime,
+};
