@@ -129,6 +129,7 @@ struct App {
     scroll: i32,
     max: i32,
     side_scroll: i32,
+    folder_tip: Option<usize>,
     collapsed: bool,
     folders_open: bool,
     hits: Vec<(Box2, Act)>,
@@ -320,6 +321,7 @@ impl App {
             scroll: 0,
             max: 0,
             side_scroll: 0,
+            folder_tip: None,
             collapsed: false,
             folders_open: true,
             hits: vec![],
@@ -716,6 +718,7 @@ impl App {
     }
     unsafe fn act(&mut self, a: Act) {
         use Act::*;
+        self.folder_tip = None;
         let menu = self.menu.take();
         match a {
             Sidebar => self.collapsed = !self.collapsed,
@@ -984,6 +987,25 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                     a.repaint()
                 }
             }
+            WM_TIMER if w.0 == 5 => {
+                KillTimer(Some(h), 5);
+                if let Some(Root(i)) = a.hover
+                    && !viewer
+                {
+                    a.folder_tip = Some(i);
+                    a.repaint()
+                }
+            }
+            windows::Win32::UI::Controls::WM_MOUSELEAVE => {
+                if !viewer {
+                    KillTimer(Some(h), 4);
+                }
+                KillTimer(Some(h), 5);
+                a.folder_tip = None;
+                if a.hover.take().is_some() {
+                    a.repaint()
+                }
+            }
             WM_MOUSEMOVE => {
                 if let Some((u, v)) = a.drag {
                     a.pan.0 += px - u;
@@ -993,6 +1015,19 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 } else {
                     let hit = a.hits.iter().rev().find(|(b, _)| b.has(x, y)).map(|i| i.1);
                     if hit != a.hover {
+                        a.folder_tip = None;
+                        KillTimer(Some(h), 5);
+                        if hit.is_some() {
+                            TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: h,
+                                ..Default::default()
+                            });
+                        }
+                        if matches!(hit, Some(Root(_))) {
+                            SetTimer(Some(h), 5, 420, None);
+                        }
                         if !viewer {
                             KillTimer(Some(h), 4);
                             if matches!(hit, Some(Open(_))) {
@@ -1047,6 +1082,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                     let mut pt = POINT { x: px, y: py };
                     ScreenToClient(h, &mut pt);
                     if !a.collapsed && pt.x < (216. * a.scale) as i32 {
+                        a.folder_tip = None;
+                        a.hover = None;
+                        KillTimer(Some(h), 5);
                         a.side_scroll -= d.signum()
                     } else {
                         a.scroll = (a.scroll - d).clamp(0, a.max)

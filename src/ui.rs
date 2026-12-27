@@ -196,7 +196,8 @@ impl Canvas {
         DeleteObject(region.into());
     }
     unsafe fn nav(&mut self, y: i32, icon: &str, label: &str, a: Act, active: bool) {
-        let b = Box2(12, y, 192, 36);
+        let width = if a == Help { 148 } else { 192 };
+        let b = Box2(12, y, width, 36);
         if active || self.hover == Some(a) {
             self.fill(b, if active { 0x322c46 } else { CARD }, 8)
         }
@@ -208,8 +209,57 @@ impl Canvas {
             if active { ink } else { MUTED },
             true,
         );
-        self.text(Box2(56, y, 140, 36), label, -14, ink, false);
+        self.text(Box2(56, y, width - 52, 36), label, -14, ink, false);
         self.hits.push((b, a))
+    }
+    unsafe fn folder_tip(&mut self, row: Box2, path: &Path, h: i32) {
+        let x = 222;
+        let mut rect = self.rect(Box2(0, 0, 380, 1));
+        let mut text: Vec<_> = path.to_string_lossy().encode_utf16().collect();
+        if text.is_empty() {
+            return;
+        }
+        let font = CreateFontW(
+            -self.px(13),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            0,
+            w!("Segoe UI"),
+        );
+        let old = SelectObject(self.dc, font.into());
+        let flags = DT_LEFT | DT_NOPREFIX | DT_WORDBREAK | DT_EDITCONTROL;
+        DrawTextW(self.dc, &mut text, &mut rect, flags | DT_CALCRECT);
+        let width = ((rect.right as f64 / self.s).ceil() as i32 + 36).clamp(230, 416);
+        let height = ((rect.bottom as f64 / self.s).ceil() as i32 + 47).min(h - 16);
+        let y = (row.1 + 18 - height / 2).clamp(8, (h - height - 8).max(8));
+        self.fill(Box2(x + 1, y + 3, width, height), 0x0b0c10, 11);
+        self.fill(Box2(x - 1, y - 1, width + 2, height + 2), 0x504b64, 11);
+        self.fill(Box2(x, y, width, height), CARD, 10);
+        self.text(
+            Box2(x + 16, y + 9, width - 32, 21),
+            &name(path),
+            -14,
+            WHITE,
+            false,
+        );
+        SetTextColor(self.dc, rgb(0xbfbdd0));
+        DrawTextW(
+            self.dc,
+            &mut text,
+            &mut self.rect(Box2(x + 16, y + 33, width - 32, height - 40)),
+            flags | DT_END_ELLIPSIS,
+        );
+        SelectObject(self.dc, old);
+        DeleteObject(font.into());
     }
     unsafe fn folder(&mut self, y: i32, label: &str, index: usize, active: bool) {
         let b = Box2(12, y, 192, 36);
@@ -336,7 +386,7 @@ impl App {
         c.fill(Box2(rail - 1, 14, 1, h - 28), CARD, 0);
         if self.collapsed {
             for (y, a, icon) in [
-                (14, Sidebar, "\u{e700}"),
+                (h - 92, Sidebar, "\u{e76c}"),
                 (66, All, "\u{e80a}"),
                 (108, File, "\u{e8e5}"),
                 (150, Add, "\u{e710}"),
@@ -367,7 +417,7 @@ impl App {
                 DI_NORMAL,
             );
             c.text(Box2(60, 10, 102, 42), "Frames", -21, WHITE, false);
-            c.btn(Box2(165, 14, 36, 34), Sidebar, "\u{e700}", 0);
+
             c.nav(
                 67,
                 "\u{e80a}",
@@ -410,6 +460,7 @@ impl App {
             }
             c.nav(y + 3, "\u{e710}", "Add folder", Add, false);
             c.nav(h - 51, "\u{e897}", "Shortcuts", Help, self.help);
+            c.btn(Box2(168, h - 51, 36, 36), Sidebar, "\u{e76b}", 3);
         }
         let x = rail + 20;
         let span = w - x - 20;
@@ -422,7 +473,15 @@ impl App {
         let sx = w - 20 - sw;
         let step = if compact { 33 } else { 37 };
         let controls = sx - 4 - step * 4;
-        let tabs = controls - if compact { 147 } else { 234 };
+        // Spend extra space on tab padding without squeezing the folder title.
+        let extra = ((controls - x - 436) / 6).clamp(0, 16);
+        let gap = 2 + extra / 2;
+        let tabs = controls
+            - if compact {
+                147
+            } else {
+                234 + 3 * extra + 3 * (gap - 2)
+            };
         let title = self
             .temporary
             .as_ref()
@@ -470,7 +529,11 @@ impl App {
         .iter()
         .enumerate()
         {
-            let width = if compact { 34 } else { [43, 69, 66, 34][i] };
+            let width = if compact {
+                34
+            } else {
+                [43, 69, 66, 34][i] + if i < 3 { extra } else { 0 }
+            };
             let text = if compact {
                 ["All", "\u{eb9f}", "\u{e714}", *label][i]
             } else {
@@ -482,7 +545,7 @@ impl App {
                 text,
                 if self.filter == i as u8 { 1 } else { 0 },
             );
-            tx += width + 2;
+            tx += width + gap;
         }
         let sort_box = Box2(controls + step, 15, step - 2, 32);
         let view_box = Box2(controls + step * 2, 15, step - 2, 32);
@@ -728,6 +791,15 @@ impl App {
                     3,
                 )
             }
+        }
+        if let Some(i) = self.folder_tip
+            && self.hover == Some(Root(i))
+            && !self.help
+            && self.menu.is_none()
+            && let Some((row, _)) = c.hits.iter().find(|(_, a)| *a == Root(i))
+            && let Some(path) = self.folders.active.get(i)
+        {
+            c.folder_tip(*row, path, h);
         }
         if let Some(menu) = self.menu {
             c.hits.clear();
