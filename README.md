@@ -6,7 +6,9 @@ A native photo and video gallery for Windows, built in Rust. Open a photo from E
 
 **[Download Frames for Windows 11 x64](https://github.com/schemburkar/frames/releases/latest)**
 
-Choose the **MSI** for a per-user installation with a Start menu shortcut and Windows **Open with** integration. Choose the **portable EXE** to run Frames directly. Neither changes your default viewer. The first release is unsigned.
+Choose the **MSI** for a per-user installation with a Start menu shortcut and Windows **Open with** integration. Choose the **portable EXE** to run Frames directly. Neither changes your default viewer. Both downloads are unsigned.
+
+**Updates are manual.** Close Frames and run the latest MSI or replace your portable EXE. Frames does not contact GitHub to check for releases. Starting with 0.2.0, the official x64 downloads include the C runtime and load Windows video support on demand. Codec availability still affects which files open.
 
 Drop a file or folder onto Frames to get started. Press **F11** for full screen, **F5** for a slideshow and **1** for actual pixels.
 
@@ -14,7 +16,7 @@ Drop a file or folder onto Frames to get started. Press **F11** for full screen,
 
 Frames combines Windows Pictures library locations with folders you add. The × next to a folder removes it from Frames only. Add the same folder again to restore it. The Library button returns to the combined view. Opening a single file directly starts a temporary view of its neighbouring files.
 
-The heart filters the current collection to favourites. Search matches filenames and folder paths. The gallery starts with the most recently modified files first. Use the sort icon beside Search for newest, oldest, filename or folder order. The view icon switches between the default **Grid** with filenames and **Tiles**, which arranges portraits and landscapes in tight rows. Hover over a tile for its filename. Refresh to pick up file changes.
+The heart filters the current collection to favourites. Search matches filenames and folder paths. The gallery starts with the most recently modified files first. Use the sort icon beside Search for newest, oldest, filename or folder order. The view icon switches between the default **Grid** with filenames and **Tiles**, which arranges portraits and landscapes in tight rows. Hover over a tile for its filename. Refresh to pick up file changes. Hover over a sidebar folder for its full path. The arrow beside Shortcuts collapses the sidebar.
 
 Settings and favourite paths are stored in %LOCALAPPDATA%\Frames. No Frames account or web server is required. Installed sync providers can fetch files when you open them. Use downloaded folders for offline viewing. There is no direct Google Photos sign-in.
 

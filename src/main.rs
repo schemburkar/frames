@@ -78,6 +78,51 @@ impl Box2 {
         x >= self.0 && y >= self.1 && x < self.0 + self.2 && y < self.1 + self.3
     }
 }
+// Windows editions without Media Foundation should still open photos.
+// Hold a single System32 module reference for the lifetime of the process:
+// the player and its asynchronous callbacks can outlive the constructor.
+unsafe fn video_player(path: &Path, child: HWND) -> Result<IMFPMediaPlayer> {
+    use std::{ffi::c_void, sync::OnceLock};
+    use windows::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+    type Create = unsafe extern "system" fn(
+        PCWSTR,
+        BOOL,
+        MFP_CREATION_OPTIONS,
+        *mut c_void,
+        HWND,
+        *mut *mut c_void,
+    ) -> HRESULT;
+    static CREATE: OnceLock<Option<Create>> = OnceLock::new();
+    let create = CREATE
+        .get_or_init(|| {
+            let dll = LoadLibraryExW(w!("mfplay.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+            let entry = GetProcAddress(dll, s!("MFPCreateMediaPlayer"))?;
+            // Matches the MFPCreateMediaPlayer ABI in windows::Win32::Media::MediaFoundation.
+            Some(std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                Create,
+            >(entry))
+        })
+        .ok_or_else(|| Error::from(E_NOTIMPL))?;
+    let url = HSTRING::from(path);
+    let mut player = std::ptr::null_mut();
+    create(
+        PCWSTR(url.as_ptr()),
+        true.into(),
+        MFP_OPTION_NONE,
+        std::ptr::null_mut(),
+        child,
+        &mut player,
+    )
+    .ok()?;
+    if player.is_null() {
+        return Err(E_FAIL.into());
+    }
+    Ok(IMFPMediaPlayer::from_raw(player))
+}
+
 struct App {
     hwnd: HWND,
     child: HWND,
@@ -533,17 +578,9 @@ impl App {
         self.started = Instant::now();
         if kind(&p) == Some(true) {
             self.layout_video();
-            let mut player = None;
-            match MFPCreateMediaPlayer(
-                &HSTRING::from(p.as_path()),
-                true,
-                MFP_OPTION_NONE,
-                None,
-                Some(self.child),
-                Some(&mut player),
-            ) {
-                Ok(()) => {
-                    self.player = player;
+            match video_player(&p, self.child) {
+                Ok(player) => {
+                    self.player = Some(player);
                     ShowWindow(self.child, SW_SHOWNA);
                     SetTimer(Some(self.hwnd), 2, 250, None);
                 }
