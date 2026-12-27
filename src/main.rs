@@ -103,6 +103,7 @@ struct App {
     bytes: usize,
     current: Option<PathBuf>,
     index: usize,
+    direction: isize,
     serial: u64,
     pic: Option<std::sync::Arc<Pixels>>,
     preview: Option<Pixels>,
@@ -290,6 +291,7 @@ impl App {
             bytes: 0,
             current: None,
             index: 0,
+            direction: 1,
             serial: 0,
             pic: None,
             preview: None,
@@ -452,7 +454,8 @@ impl App {
                 match r {
                     Ok(p) => {
                         self.preview = None;
-                        self.pic = Some(p.into())
+                        self.pic = Some(p.into());
+                        SetTimer(Some(self.hwnd), 4, 350, None);
                     }
                     Err(_) => {
                         self.load_failed = true;
@@ -501,6 +504,7 @@ impl App {
         self.pool.replace(false, self.serial, vec![]);
         KillTimer(Some(self.hwnd), 2);
         KillTimer(Some(self.hwnd), 3);
+        KillTimer(Some(self.hwnd), 4);
     }
     unsafe fn open(&mut self, p: PathBuf) {
         self.clear();
@@ -582,6 +586,7 @@ impl App {
         if n == 0 {
             return;
         }
+        self.direction = if d < 0 { -1 } else { 1 };
         self.index = (self.index as isize + d).rem_euclid(n as isize) as usize;
         self.open(self.files[self.list[self.index]].clone())
     }
@@ -914,6 +919,21 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                     a.step(1)
                 }
             }
+            WM_TIMER if w.0 == 4 => {
+                KillTimer(Some(h), 4);
+                let pos = if viewer && a.pic.is_some() && a.list.len() > 1 {
+                    Some(
+                        (a.index as isize + a.direction).rem_euclid(a.list.len() as isize) as usize,
+                    )
+                } else if !viewer && let Some(Open(i)) = a.hover {
+                    Some(i)
+                } else {
+                    None
+                };
+                if let Some(&i) = pos.and_then(|i| a.list.get(i)) {
+                    a.pool.prepare(a.serial, &a.files[i]);
+                }
+            }
             WM_TIMER if w.0 == 3 => a.receive(),
             WM_MOVE | WM_DISPLAYCHANGE => {
                 a.hdr.refresh(msg == WM_DISPLAYCHANGE);
@@ -934,6 +954,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 } else {
                     let hit = a.hits.iter().rev().find(|(b, _)| b.has(x, y)).map(|i| i.1);
                     if hit != a.hover {
+                        if !viewer {
+                            KillTimer(Some(h), 4);
+                            if matches!(hit, Some(Open(_))) {
+                                SetTimer(Some(h), 4, 320, None);
+                            }
+                        }
                         a.hover = hit;
                         a.repaint()
                     }
@@ -1354,6 +1380,20 @@ fn responsiveness() {
                 t.elapsed() / 30
             );
         }
+        a.back();
+        a.pool.prepare(a.serial, &path);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let t = Instant::now();
+        a.open(path.clone());
+        while a.pic.is_none() && t.elapsed().as_secs() < 5 {
+            pump(&mut a)
+        }
+        assert!(a.pic.is_some());
+        let original = t.elapsed();
+        while a.scaled.is_none() && t.elapsed().as_secs() < 5 {
+            pump(&mut a)
+        }
+        println!("Prepared open: full {original:?}, fitted {:?}", t.elapsed());
         a.thumbs.insert(
             path.clone(),
             Some(Pixels {

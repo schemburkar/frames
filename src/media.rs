@@ -167,16 +167,37 @@ unsafe fn decode_inner(p: &Path, thumb: bool, manage: bool) -> Result<Pixels> {
             width * 4,
             &mut out.data,
         )?;
-        t.transform(&mut out.data)
-            .map_err(|_| Error::from(E_FAIL))?;
-        for p in out.data.chunks_exact_mut(4) {
-            p.swap(0, 2);
-            if p[3] != 255 {
-                for j in 0..3 {
-                    p[j] = ((p[j] as u16 * p[3] as u16 + 127) / 255) as u8
+        // Independent rows use the same ICC transform. Keep small images single-threaded.
+        let lanes = if out.data.len() >= 8 * 1024 * 1024 {
+            std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
+        } else {
+            1
+        };
+        let chunk = (out.data.len() / 4).div_ceil(lanes) * 4;
+        std::thread::scope(|scope| -> Result<()> {
+            let convert = |pixels: &mut [u8]| -> Result<()> {
+                t.transform(pixels).map_err(|_| Error::from(E_FAIL))?;
+                for p in pixels.chunks_exact_mut(4) {
+                    p.swap(0, 2);
+                    if p[3] != 255 {
+                        for j in 0..3 {
+                            p[j] = ((p[j] as u16 * p[3] as u16 + 127) / 255) as u8
+                        }
+                    }
                 }
+                Ok(())
+            };
+            let (first, rest) = out.data.split_at_mut(chunk);
+            let other: Vec<_> = rest
+                .chunks_mut(chunk)
+                .map(|part| scope.spawn(move || convert(part)))
+                .collect();
+            convert(first)?;
+            for task in other {
+                task.join().map_err(|_| Error::from(E_FAIL))??
             }
-        }
+            Ok(())
+        })?;
     } else {
         WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &src)?.CopyPixels(
             std::ptr::null(),
@@ -237,11 +258,33 @@ pub enum Event {
     Photo(u64, Result<Pixels>),
     Thumb(u64, PathBuf, Option<Pixels>),
 }
-type Jobs = Arc<(Mutex<VecDeque<(u64, PathBuf)>>, Condvar)>;
+// The decoder owns one speculative frame. A fresh stat on a cache hit keeps
+// edits visible. The UI thread never touches the file or waits on the cache.
+struct Prepared {
+    path: PathBuf,
+    modified: std::time::SystemTime,
+    size: u64,
+    pixels: Pixels,
+}
+fn local_stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    use std::os::windows::fs::MetadataExt;
+    let root = path.ancestors().last()?;
+    if !root.has_root()
+        || unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(&HSTRING::from(root)) } != 3
+    {
+        return None;
+    }
+    let m = path.metadata().ok()?;
+    if m.file_attributes() & 0x441400 != 0 || m.len() > 24 * 1024 * 1024 {
+        return None;
+    }
+    Some((m.modified().ok()?, m.len()))
+}
+type Jobs = Arc<(Mutex<VecDeque<(u64, PathBuf, bool)>>, Condvar)>;
 fn enqueue(jobs: &Jobs, id: u64, paths: Vec<PathBuf>) {
     let mut q = jobs.0.lock().unwrap();
     q.clear();
-    q.extend(paths.into_iter().map(|p| (id, p)));
+    q.extend(paths.into_iter().map(|p| (id, p, false)));
     if !q.is_empty() {
         jobs.1.notify_all()
     }
@@ -304,14 +347,40 @@ impl Pool {
             let sender = pool.tx.clone();
             std::thread::spawn(move || unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                let mut ready: Option<Prepared> = None;
                 loop {
-                    let (id, path) = {
+                    let (id, path, speculative) = {
                         let mut q = jobs.0.lock().unwrap();
                         while q.is_empty() {
                             q = jobs.1.wait(q).unwrap()
                         }
                         q.pop_front().unwrap()
                     };
+                    if speculative {
+                        if current.load(std::sync::atomic::Ordering::Acquire) != id {
+                            continue;
+                        }
+                        let Some((modified, size)) = local_stamp(&path) else {
+                            continue;
+                        };
+                        if ready.as_ref().is_some_and(|r| {
+                            r.path == path && r.modified == modified && r.size == size
+                        }) {
+                            continue;
+                        }
+                        ready = None;
+                        if let Ok(pixels) = loader::load(&path, id, &current) {
+                            if pixels.data.len() <= 96 * 1024 * 1024 {
+                                ready = Some(Prepared {
+                                    path,
+                                    modified,
+                                    size,
+                                    pixels,
+                                });
+                            }
+                        }
+                        continue;
+                    }
                     let event = if preview {
                         let Ok(img) = thumbnail(&path, true) else {
                             continue;
@@ -327,6 +396,15 @@ impl Pool {
                         };
                         Event::Thumb(id, path, pix)
                     } else {
+                        if let Some(r) = ready.take().filter(|r| {
+                            r.path == path && local_stamp(&path) == Some((r.modified, r.size))
+                        }) {
+                            if sender.send(Event::Photo(id, Ok(r.pixels))).is_err() {
+                                break;
+                            }
+                            wake(window);
+                            continue;
+                        }
                         // A faulty decoder must not take down the worker for subsequent photos.
                         let result = std::panic::catch_unwind(|| loader::load(&path, id, &current))
                             .unwrap_or_else(|_| Err(E_FAIL.into()));
@@ -340,6 +418,13 @@ impl Pool {
             });
         }
         pool
+    }
+    pub fn prepare(&self, id: u64, path: &Path) {
+        let mut q = self.big.0.lock().unwrap();
+        if q.is_empty() && kind(path) == Some(false) {
+            q.push_back((id, path.to_owned(), true));
+            self.big.1.notify_one();
+        }
     }
     pub fn scale(&self, id: u64, pix: Arc<Pixels>, w: i32, h: i32) {
         *self.scale.0.lock().unwrap() = Some((id, pix, w, h));
