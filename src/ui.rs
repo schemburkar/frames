@@ -1,7 +1,10 @@
 use super::*;
 use Act::*;
 const BG: u32 = 0x111216;
-const SIDE: u32 = 0x191a20;
+const SIDE: u32 = 0x17181e;
+pub fn caption() -> COLORREF {
+    rgb(BG)
+}
 const CARD: u32 = 0x24252e;
 const WHITE: u32 = 0xf5f5fa;
 const MUTED: u32 = 0xaaaab9;
@@ -123,6 +126,32 @@ impl Canvas {
         );
         self.hits.push((b, a))
     }
+    unsafe fn tint(&self, b: Box2) {
+        let rect = self.rect(b);
+        let sample = CreateCompatibleDC(Some(self.dc));
+        let bitmap = CreateCompatibleBitmap(self.dc, 1, 1);
+        let old = SelectObject(sample, bitmap.into());
+        SetPixelV(sample, 0, 0, rgb(0x1a1b22));
+        AlphaBlend(
+            self.dc,
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            sample,
+            0,
+            0,
+            1,
+            1,
+            BLENDFUNCTION {
+                SourceConstantAlpha: 194,
+                ..Default::default()
+            },
+        );
+        SelectObject(sample, old);
+        DeleteObject(bitmap.into());
+        DeleteDC(sample);
+    }
     unsafe fn image(&self, p: &Pixels, b: Box2) {
         let Box2(x, y, w, h) = b;
         StretchDIBits(
@@ -181,6 +210,50 @@ impl Canvas {
     }
 }
 impl App {
+    unsafe fn draw_ring(&self, dc: HDC) {
+        let px = |v: f64| (v * self.scale).round() as i32;
+        let (x, y, r) = (self.spinner_x, px(15.), px(6.));
+        let brush = CreateSolidBrush(rgb(BG));
+        FillRect(
+            dc,
+            &RECT {
+                left: x - r - 3,
+                top: y - r - 3,
+                right: x + r + 4,
+                bottom: y + r + 4,
+            },
+            brush,
+        );
+        DeleteObject(brush.into());
+        let theta = -(self.started.elapsed().as_secs_f32() * 310.) % 360.;
+        for (angle, length, color) in [(0f32, 360., 0x393944), (theta, 112., LILAC)] {
+            let pen = CreatePen(PS_SOLID, px(1.5).max(1), rgb(color));
+            let old = SelectObject(dc, pen.into());
+            let rad = angle.to_radians();
+            MoveToEx(
+                dc,
+                x + (r as f32 * rad.cos()).round() as i32,
+                y - (r as f32 * rad.sin()).round() as i32,
+                None,
+            );
+            AngleArc(dc, x, y, r as _, angle, length);
+            SelectObject(dc, old);
+            DeleteObject(pen.into());
+        }
+    }
+    pub unsafe fn animate_loading(&self) {
+        if self.spinner_x > 0
+            && self.pic.is_none()
+            && !self.load_failed
+            && self.full.is_none()
+            && self.player.is_none()
+            && self.current.is_some()
+        {
+            let dc = GetDC(Some(self.hwnd));
+            self.draw_ring(dc);
+            ReleaseDC(Some(self.hwnd), dc);
+        }
+    }
     pub unsafe fn paint(&mut self) {
         let mut ps = PAINTSTRUCT::default();
         let dst = BeginPaint(self.hwnd, &mut ps);
@@ -627,8 +700,8 @@ impl App {
     }
     unsafe fn viewer(&mut self, c: &mut Canvas, w: i32, h: i32) {
         let full = self.full.is_some();
-        let pad = if full { 0 } else { 58 };
-        let bottom = if full { 0 } else { 68 };
+        let pad = if full { 0 } else { TOP };
+        let bottom = if full { 0 } else { BOTTOM };
         self.view = Box2(0, c.px(pad), c.px(w), c.px(h - pad - bottom).max(1));
         let Box2(_, top, vw, vh) = self.view;
         let k = self.ratio();
@@ -678,13 +751,6 @@ impl App {
             let r = (vw as f64 / p.w as f64).min(vh as f64 / p.h as f64);
             let (a, b) = ((p.w as f64 * r) as i32, (p.h as f64 * r) as i32);
             c.image(p, Box2((vw - a) / 2, top + (vh - b) / 2, a, b));
-            if !self.load_failed {
-                let badge = Box2(16, pad + 16, 210, 34);
-                c.fill(badge, BG, 8);
-                c.text(badge, "Preview · Loading original…", 14, WHITE, true);
-            }
-        } else if self.player.is_none() && !self.load_failed {
-            c.text(Box2(0, 0, w, h), "Opening…", 17, MUTED, true)
         }
         if self.load_failed {
             let y = pad + 16;
@@ -761,46 +827,59 @@ impl App {
         if full {
             return;
         }
-        c.fill(Box2(0, 0, w + 1, 58), SIDE, 0);
-        c.fill(Box2(0, h - 68, w + 1, 70), SIDE, 0);
-        c.btn(Box2(14, 10, 44, 38), Back, "\u{e72b}", 0);
+        c.fill(Box2(0, 0, w + 1, TOP), BG, 0);
+        c.tint(Box2(0, h - BOTTOM, w + 1, BOTTOM + 1));
+        c.btn(Box2(9, 7, 34, 34), Back, "\u{e72b}", 0);
+        let path = self.current.as_ref().unwrap();
+        let title = name(path);
+        let available = w - 481;
+        c.text(Box2(53, 4, available, 21), &title, -14, WHITE, false);
         c.text(
-            Box2(70, 0, w - 558, 58),
-            &name(self.current.as_ref().unwrap()),
-            -15,
-            WHITE,
+            Box2(53, 24, available + 24, 18),
+            &path.parent().unwrap_or(path).to_string_lossy(),
+            12,
+            MUTED,
             false,
         );
-        let fav = self.stars.contains(self.current.as_ref().unwrap());
+        if self.pic.is_none() && self.player.is_none() && !self.load_failed {
+            let mut measure = SIZE::default();
+            let old = SelectObject(
+                c.dc,
+                (*c.fonts.get(&(-14, false)).unwrap_or(&HFONT::default())).into(),
+            );
+            GetTextExtentPoint32W(
+                c.dc,
+                &title.encode_utf16().collect::<Vec<_>>(),
+                &mut measure,
+            );
+            SelectObject(c.dc, old);
+            self.spinner_x = c.px(68) + measure.cx.min(c.px(available));
+            self.draw_ring(c.dc)
+        }
+        let fav = self.stars.contains(path);
+        c.text(
+            Box2(w - 398, 7, 96, 34),
+            &format!("{} / {}", self.index + 1, self.list.len().max(1)),
+            13,
+            MUTED,
+            true,
+        );
         c.btn(
-            Box2(w - 487, 10, 38, 38),
+            Box2(w - 300, 7, 32, 34),
             Star,
             if fav { "\u{eb52}" } else { "\u{eb51}" },
             if fav { 1 } else { 0 },
         );
         if self.player.is_none() {
             c.btn(
-                Box2(w - 444, 10, 38, 38),
+                Box2(w - 264, 7, 32, 34),
                 Details,
                 "\u{e946}",
                 if self.info { 1 } else { 0 },
-            )
+            );
         }
         c.btn(
-            Box2(w - 400, 10, 45, 38),
-            Speed,
-            &format!("{}s", self.interval),
-            3,
-        );
-        c.text(
-            Box2(w - 355, 0, 110, 58),
-            &format!("{} / {}", self.index + 1, self.list.len().max(1)),
-            14,
-            MUTED,
-            true,
-        );
-        c.btn(
-            Box2(w - 239, 10, 115, 38),
+            Box2(w - 227, 8, 96, 32),
             Slide,
             if self.slide {
                 "Stop slides"
@@ -809,13 +888,14 @@ impl App {
             },
             if self.slide { 1 } else { 3 },
         );
-        c.btn(Box2(w - 114, 10, 100, 38), Full, "Full screen", 3);
-        let y = h - 54;
-        c.btn(Box2(16, y, 42, 40), Prev, "\u{e76b}", 3);
-        c.btn(Box2(66, y, 42, 40), Next, "\u{e76c}", 3);
+        c.btn(Box2(w - 129, 8, 31, 32), Speed, "\u{e70d}", 3);
+        c.btn(Box2(w - 91, 8, 78, 32), Full, "\u{e740}", 0);
+        let y = h - 37;
+        c.btn(Box2(11, y, 36, 32), Prev, "\u{e76b}", 0);
+        c.btn(Box2(51, y, 36, 32), Next, "\u{e76c}", 0);
         if let Some(p) = &self.pic {
             c.text(
-                Box2(126, y, 150, 40),
+                Box2(102, y, 150, 32),
                 &format!("{} × {}", p.w, p.h),
                 14,
                 MUTED,
@@ -823,7 +903,7 @@ impl App {
             );
             if self.hdr.available() {
                 c.btn(
-                    Box2(277, y, 94, 40),
+                    Box2(277, y, 94, 32),
                     Hdr,
                     if !self.hdr.enabled {
                         "HDR off"
@@ -835,30 +915,30 @@ impl App {
                     if self.hdr.active { 1 } else { 3 },
                 );
             }
-            c.btn(Box2(w - 350, y, 40, 40), Out, "\u{e738}", 0);
+            c.btn(Box2(w - 350, y, 40, 32), Out, "\u{e738}", 0);
             c.text(
-                Box2(w - 310, y, 78, 40),
+                Box2(w - 310, y, 78, 32),
                 &format!("{:.0}%", k * 100.),
                 -14,
                 WHITE,
                 true,
             );
-            c.btn(Box2(w - 232, y, 40, 40), In, "\u{e710}", 0);
+            c.btn(Box2(w - 232, y, 40, 32), In, "\u{e710}", 0);
             c.btn(
-                Box2(w - 174, y, 70, 40),
+                Box2(w - 174, y, 70, 32),
                 Fit,
                 "Fit",
                 if self.zoom == 0. { 1 } else { 3 },
             );
             c.btn(
-                Box2(w - 96, y, 76, 40),
+                Box2(w - 96, y, 76, 32),
                 Actual,
                 "1 : 1",
                 if self.zoom == 1. { 1 } else { 3 },
             );
         } else if let Some(v) = &self.player {
             c.btn(
-                Box2(125, y, 44, 40),
+                Box2(125, y, 44, 32),
                 Play,
                 if v.GetState().ok() == Some(MFP_MEDIAPLAYER_STATE_PLAYING) {
                     "\u{e769}"
@@ -869,35 +949,35 @@ impl App {
             );
             let (pos, total) = self.times();
             let len = w - 465;
-            c.fill(Box2(192, y + 18, len, 5), 0x494955, 2);
+            c.fill(Box2(192, y + 14, len, 5), 0x494955, 2);
             c.fill(
                 Box2(
                     192,
-                    y + 18,
+                    y + 14,
                     (len as f64 * pos as f64 / total.max(1) as f64) as _,
                     5,
                 ),
                 LILAC,
                 2,
             );
-            c.hits.push((Box2(192, y, len, 40), Seek));
+            c.hits.push((Box2(192, y, len, 32), Seek));
             let time = |x: i64| format!("{}:{:02}", x / 600000000, x / 10000000 % 60);
             c.text(
-                Box2(w - 270, y, 154, 40),
+                Box2(w - 270, y, 154, 32),
                 &format!("{} / {}", time(pos), time(total)),
                 14,
                 WHITE,
                 true,
             );
             c.text(
-                Box2(w - 115, y, 50, 40),
+                Box2(w - 115, y, 50, 32),
                 &format!("{:.0}%", v.GetVolume().unwrap_or(1.) * 100.),
                 13,
                 MUTED,
                 true,
             );
             c.btn(
-                Box2(w - 64, y, 44, 40),
+                Box2(w - 64, y, 44, 32),
                 Mute,
                 if v.GetMute().unwrap_or_default().as_bool() {
                     "\u{e74f}"

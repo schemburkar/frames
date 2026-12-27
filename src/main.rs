@@ -25,7 +25,11 @@ mod layout;
 mod loader;
 mod media;
 use media::*;
+mod menus;
 mod ui;
+const TOP: i32 = 48;
+const BOTTOM: i32 = 42;
+const SLIDE_TIMES: [u64; 4] = [3, 5, 10, 15];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Act {
@@ -95,6 +99,7 @@ struct App {
     info: bool,
     metadata: Vec<(u64, u64)>,
     interval: u64,
+    spinner_x: i32,
     scan: u64,
     busy: bool,
     errors: usize,
@@ -277,7 +282,8 @@ impl App {
             by_path: HashMap::new(),
             info: false,
             metadata: vec![],
-            interval: 5,
+            interval: 3,
+            spinner_x: 0,
             stars: std::fs::read_to_string(config().with_file_name("favorites.txt"))
                 .unwrap_or_default()
                 .lines()
@@ -492,6 +498,7 @@ impl App {
         self.preview = None;
         self.scaled = None;
         self.requested = (0, 0);
+        self.spinner_x = 0;
         self.load_failed = false;
         self.err.clear();
         self.zoom = 0.;
@@ -539,7 +546,7 @@ impl App {
         } else {
             self.preview = self.thumbs.get(&p).and_then(|x| x.clone());
             self.pool.open(self.serial, Some(p), self.preview.is_some());
-            SetTimer(Some(self.hwnd), 3, 250, None);
+            SetTimer(Some(self.hwnd), 3, 60, None);
         }
         self.repaint()
     }
@@ -549,12 +556,12 @@ impl App {
         let pad = if self.full.is_some() {
             0
         } else {
-            (58. * self.scale) as i32
+            (TOP as f64 * self.scale).round() as i32
         };
         let bottom = if self.full.is_some() {
             0
         } else {
-            (68. * self.scale) as i32
+            (BOTTOM as f64 * self.scale).round() as i32
         };
         MoveWindow(
             self.child,
@@ -665,6 +672,41 @@ impl App {
                 .max(0.001)
         })
     }
+    fn reveal(&mut self, p: &Path) {
+        use std::os::windows::process::CommandExt;
+        let mut arg = std::ffi::OsString::from("/select,\"");
+        arg.push(p);
+        arg.push("\"");
+        if std::process::Command::new("explorer.exe")
+            .raw_arg(arg)
+            .spawn()
+            .is_err()
+        {
+            self.err = "Could not open Explorer".into()
+        }
+    }
+    fn toggle_favorite(&mut self, p: &Path) {
+        if !self.stars.remove(p) {
+            self.stars.insert(p.to_owned());
+        }
+        let save = config().with_file_name("favorites.txt");
+        let _ = std::fs::create_dir_all(save.parent().unwrap());
+        if std::fs::write(
+            save,
+            self.stars
+                .iter()
+                .map(|v| v.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .is_err()
+        {
+            self.err = "Unable to save favorites".into()
+        }
+        if self.current.is_none() && self.filter == 3 {
+            self.apply_filter()
+        }
+    }
     unsafe fn act(&mut self, a: Act) {
         use Act::*;
         let menu = self.menu.take();
@@ -706,48 +748,17 @@ impl App {
                 self.apply_filter()
             }
             Speed => {
-                self.interval = match self.interval {
-                    3 => 5,
-                    5 => 10,
-                    10 => 15,
-                    _ => 3,
-                }
+                PostMessageW(Some(self.hwnd), WM_APP + 6, WPARAM(0), LPARAM(0));
             }
             Details => self.info = !self.info,
             Reveal => {
-                if let Some(p) = &self.current {
-                    use std::os::windows::process::CommandExt;
-                    let mut arg = std::ffi::OsString::from("/select,\"");
-                    arg.push(p);
-                    arg.push("\"");
-                    if std::process::Command::new("explorer.exe")
-                        .raw_arg(arg)
-                        .spawn()
-                        .is_err()
-                    {
-                        self.err = "Could not open Explorer".into()
-                    }
+                if let Some(p) = self.current.clone() {
+                    self.reveal(&p)
                 }
             }
             Star => {
-                if let Some(p) = &self.current {
-                    if !self.stars.remove(p) {
-                        self.stars.insert(p.clone());
-                    }
-                    let save = config().with_file_name("favorites.txt");
-                    let _ = std::fs::create_dir_all(save.parent().unwrap());
-                    if std::fs::write(
-                        save,
-                        self.stars
-                            .iter()
-                            .map(|v| v.to_string_lossy())
-                            .collect::<Vec<_>>()
-                            .join("\n"),
-                    )
-                    .is_err()
-                    {
-                        self.err = "Unable to save favorites".into()
-                    }
+                if let Some(p) = self.current.clone() {
+                    self.toggle_favorite(&p)
                 }
             }
             Add | File => {
@@ -860,6 +871,22 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
         };
         return LRESULT(0);
     }
+    if msg == WM_CONTEXTMENU
+        && l.0 != -1
+        && menus::context(
+            h,
+            POINT {
+                x: l.0 as i16 as i32,
+                y: (l.0 >> 16) as i16 as i32,
+            },
+        )
+    {
+        return LRESULT(0);
+    }
+    if msg == WM_APP + 6 {
+        menus::interval(h);
+        return LRESULT(0);
+    }
     if msg == WM_APP + 2 {
         if let Ok(p) = choose(h, w.0 == 1) {
             APP.with_borrow_mut(|a| a.as_mut().unwrap().load(p))
@@ -934,7 +961,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                     a.pool.prepare(a.serial, &a.files[i]);
                 }
             }
-            WM_TIMER if w.0 == 3 => a.receive(),
+            WM_TIMER if w.0 == 3 => {
+                a.receive();
+                a.animate_loading()
+            }
             WM_MOVE | WM_DISPLAYCHANGE => {
                 a.hdr.refresh(msg == WM_DISPLAYCHANGE);
                 return false;
@@ -1189,6 +1219,19 @@ fn main() -> Result<()> {
             (&1i32 as *const i32).cast(),
             4,
         );
+        let caption = ui::caption();
+        DwmSetWindowAttribute(
+            h,
+            DWMWA_CAPTION_COLOR,
+            (&caption as *const COLORREF).cast(),
+            4,
+        );
+        DwmSetWindowAttribute(
+            h,
+            DWMWA_BORDER_COLOR,
+            (&caption as *const COLORREF).cast(),
+            4,
+        );
         SendMessageW(
             h,
             WM_SETICON,
@@ -1366,7 +1409,8 @@ fn responsiveness() {
                 let fit = a.scaled.as_ref().unwrap();
                 println!("source {}x{} fit {}x{}", orig.w, orig.h, fit.w, fit.h);
                 if orig.w == 4000 && orig.h == 3000 {
-                    assert_eq!((fit.w, fit.h), (1805, 1354));
+                    assert_eq!(fit.h, a.view.3);
+                    assert_eq!(fit.w, (a.view.3 as f64 * 4. / 3.).round() as i32);
                 }
             }
             let t = Instant::now();
