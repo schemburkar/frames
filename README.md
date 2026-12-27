@@ -23,6 +23,7 @@ Settings and favourite paths are stored in %LOCALAPPDATA%\Frames. No Frames acco
 | Key | Action |
 | --- | --- |
 | Ctrl+O / Ctrl+L | Open a file / add a folder |
+| Ctrl+B | Collapse or expand the gallery sidebar |
 | Ctrl+F / Esc | Search / clear search |
 | F1 | Show gallery shortcuts |
 | Left / Right | Previous / next file |
@@ -32,15 +33,17 @@ Settings and favourite paths are stored in %LOCALAPPDATA%\Frames. No Frames acco
 | R | Retry the original image |
 | H | Toggle HDR on compatible displays |
 | F11 or double-click | Toggle full screen |
-| F5 | Toggle slideshow. Click the seconds button for 3, 5, 10 or 15 seconds |
+| F5 | Toggle slideshow. Use the arrow beside Slideshow to select 3 (default), 5, 10 or 15 seconds |
 | Space / M | Play or pause video / mute |
 | Ctrl+Left or Ctrl+Right | Seek five seconds |
 | Up / Down | Adjust playback volume |
 | Esc | Close details, leave full screen or return to the gallery |
 
+Right-click a gallery item to view it, open it in another window, change its favourite status or reveal it in Explorer. In the viewer, the first menu item opens full screen.
+
 ## Rendering and tests
 
-Windows Imaging Component decodes photos. Frames converts supported embedded RGB profiles to standard SDR sRGB, then uses Lanczos3 for fitted photos. A temporary Shell preview can appear while the original decodes. Media Foundation plays videos. Format support depends on installed Windows codecs. Animated GIFs display a still frame.
+Windows Imaging Component decodes photos. Frames converts supported embedded RGB profiles to standard SDR sRGB, then uses Lanczos3 for fitted photos. A temporary Shell preview can appear while the original decodes. The ring beside the filename indicates activity. Frames can prepare one local photo in advance after you hover over a thumbnail or pause while browsing. This skips online-only placeholders and keeps at most 96 MiB of decoded image data in the read-ahead cache. Media Foundation plays videos. Format support depends on installed Windows codecs. Animated GIFs display a still frame.
 
 Build with Rust and the Windows MSVC toolchain.
 

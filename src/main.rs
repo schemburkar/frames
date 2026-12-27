@@ -68,6 +68,8 @@ enum Act {
     Details,
     Reveal,
     Speed,
+    Sidebar,
+    FoldersToggle,
 }
 #[derive(Clone, Copy, Default)]
 struct Box2(i32, i32, i32, i32);
@@ -127,6 +129,8 @@ struct App {
     scroll: i32,
     max: i32,
     side_scroll: i32,
+    collapsed: bool,
+    folders_open: bool,
     hits: Vec<(Box2, Act)>,
     hover: Option<Act>,
     scale: f64,
@@ -316,6 +320,8 @@ impl App {
             scroll: 0,
             max: 0,
             side_scroll: 0,
+            collapsed: false,
+            folders_open: true,
             hits: vec![],
             hover: None,
             scale: GetDpiForWindow(hwnd) as f64 / 96.,
@@ -342,6 +348,7 @@ impl App {
             self.back();
             self.temporary = None;
             self.folders.add(p);
+            self.folders_open = true;
             self.save();
             self.source = None;
             self.reload();
@@ -711,6 +718,8 @@ impl App {
         use Act::*;
         let menu = self.menu.take();
         match a {
+            Sidebar => self.collapsed = !self.collapsed,
+            FoldersToggle => self.folders_open = !self.folders_open,
             Hdr => {
                 self.hdr.enabled = !self.hdr.enabled;
                 self.hdr.clear()
@@ -1037,7 +1046,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 } else {
                     let mut pt = POINT { x: px, y: py };
                     ScreenToClient(h, &mut pt);
-                    if pt.x < (216. * a.scale) as i32 {
+                    if !a.collapsed && pt.x < (216. * a.scale) as i32 {
                         a.side_scroll -= d.signum()
                     } else {
                         a.scroll = (a.scroll - d).clamp(0, a.max)
@@ -1062,6 +1071,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                     a.act(Dismiss)
                 } else if a.help {
                     a.act(CloseHelp)
+                } else if !viewer && ctrl && key == VK_B {
+                    a.act(Sidebar)
                 } else if !viewer && ctrl && key == VK_F {
                     a.act(Search)
                 } else if !viewer && a.search && key == VK_BACK {
@@ -1349,6 +1360,38 @@ fn responsiveness() {
                 .all(|i| a.metadata[i[0]].0 >= a.metadata[i[1]].0)
         );
         assert!(!a.tiles);
+        assert_eq!(a.interval, 3);
+        // Exercise compact controls at a 760 logical pixel client width.
+        a.scale = 2560. / 760.;
+        a.paint();
+        let mut right = 216;
+        for action in [
+            Act::Filter(0),
+            Act::Filter(1),
+            Act::Filter(2),
+            Act::Filter(3),
+            Act::Slide,
+            Act::Sort,
+            Act::View,
+            Act::Refresh,
+            Act::Search,
+        ] {
+            let (b, _) = a.hits.iter().find(|(_, act)| *act == action).unwrap();
+            assert!(b.0 >= right && b.1 == 15 && b.0 + b.2 <= 760);
+            right = b.0 + b.2;
+        }
+        a.act(Act::FoldersToggle);
+        a.paint();
+        assert!(!a.hits.iter().any(|(_, act)| matches!(act, Act::Root(_))));
+        a.act(Act::FoldersToggle);
+        a.scale = 1.25;
+        a.paint();
+        let span = a.layout.span;
+        a.act(Act::Sidebar);
+        a.paint();
+        assert!(a.layout.span > span);
+        a.act(Act::Sidebar);
+        a.paint();
         a.act(Act::View);
         a.paint();
         assert!(a.hits.iter().any(|(_, act)| *act == Act::Style(true)));

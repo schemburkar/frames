@@ -54,6 +54,9 @@ impl Canvas {
         DeleteObject(brush.into());
     }
     unsafe fn text(&mut self, b: Box2, t: &str, size: i32, c: u32, center: bool) {
+        if t.is_empty() || b.2 <= 0 {
+            return;
+        }
         let icon = t.starts_with('\u{e000}')
             || t.chars()
                 .next()
@@ -193,20 +196,46 @@ impl Canvas {
         DeleteObject(region.into());
     }
     unsafe fn nav(&mut self, y: i32, icon: &str, label: &str, a: Act, active: bool) {
-        let b = Box2(14, y, 188, 42);
+        let b = Box2(12, y, 192, 36);
         if active || self.hover == Some(a) {
-            self.fill(b, if active { 0x352f48 } else { CARD }, 8)
+            self.fill(b, if active { 0x322c46 } else { CARD }, 8)
         }
-        let c = if active { LILAC } else { WHITE };
-        self.text(Box2(22, y, 34, 42), icon, 17, c, true);
+        let ink = if active { LILAC } else { WHITE };
         self.text(
-            Box2(62, y, if matches!(a, Root(_)) { 105 } else { 134 }, 42),
+            Box2(18, y, 34, 36),
+            icon,
+            16,
+            if active { ink } else { MUTED },
+            true,
+        );
+        self.text(Box2(56, y, 140, 36), label, -14, ink, false);
+        self.hits.push((b, a))
+    }
+    unsafe fn folder(&mut self, y: i32, label: &str, index: usize, active: bool) {
+        let b = Box2(12, y, 192, 36);
+        let hover = matches!(self.hover,Some(Root(i)|Remove(i)) if i==index);
+        if hover || active {
+            self.fill(b, if active { 0x342e49 } else { CARD }, 7)
+        }
+        let color = [0xb99afa, 0x5cd2bd, 0xffb583, 0x80b4ff, 0xf190b7, 0xedd077][index % 6];
+        self.fill(Box2(27, y + 11, 9, 6), color, 2);
+        self.fill(Box2(27, y + 13, 18, 12), color, 2);
+        self.fill(
+            Box2(28, y + 15, 16, 9),
+            ((color & 0xfefefe) >> 1) + 0x17151e,
+            2,
+        );
+        self.text(
+            Box2(55, y, if hover { 116 } else { 139 }, 36),
             label,
-            -14,
-            c,
+            if active { -14 } else { 14 },
+            if active { WHITE } else { 0xd0cfde },
             false,
         );
-        self.hits.push((b, a))
+        self.hits.push((b, Root(index)));
+        if hover {
+            self.btn(Box2(173, y + 4, 27, 28), Remove(index), "\u{e711}", 0)
+        }
     }
 }
 impl App {
@@ -302,104 +331,198 @@ impl App {
         EndPaint(self.hwnd, &ps);
     }
     unsafe fn gallery(&mut self, c: &mut Canvas, w: i32, h: i32) {
-        c.fill(Box2(0, 0, 216, h + 1), SIDE, 0);
-        let side = c.px(36);
-        DrawIconEx(
-            c.dc,
-            c.px(19),
-            c.px(21),
-            frames_icon(side),
-            side,
-            side,
-            0,
-            None,
-            DI_NORMAL,
-        );
-        c.text(Box2(65, 17, 140, 44), "Frames", -24, WHITE, false);
-        c.nav(
-            87,
-            "\u{e80a}",
-            "Library",
-            All,
-            self.source.is_none() && self.temporary.is_none(),
-        );
-        c.nav(135, "\u{e8e5}", "Open file", File, false);
-        c.text(Box2(26, 199, 134, 32), "FOLDERS", -12, MUTED, false);
-        c.btn(Box2(165, 197, 34, 34), Add, "\u{e710}", 0);
-        let n = ((h - 326) / 44).max(1);
-        self.side_scroll = self
-            .side_scroll
-            .clamp(0, (self.folders.active.len() as i32 - n).max(0));
-        for (j, p) in self
-            .folders
-            .active
-            .iter()
-            .enumerate()
-            .skip(self.side_scroll as _)
-            .take(n as _)
-        {
-            let y = 242 + (j as i32 - self.side_scroll) * 44;
-            c.nav(y, "\u{e8b7}", &name(p), Root(j), self.source == Some(j));
-            c.btn(Box2(168, y + 6, 30, 30), Remove(j), "\u{e711}", 0);
+        let rail = if self.collapsed { 52 } else { 216 };
+        c.fill(Box2(0, 0, rail, h + 1), BG, 0);
+        c.fill(Box2(rail - 1, 14, 1, h - 28), CARD, 0);
+        if self.collapsed {
+            for (y, a, icon) in [
+                (14, Sidebar, "\u{e700}"),
+                (66, All, "\u{e80a}"),
+                (108, File, "\u{e8e5}"),
+                (150, Add, "\u{e710}"),
+                (h - 50, Help, "\u{e897}"),
+            ] {
+                c.btn(
+                    Box2(8, y, 36, 34),
+                    a,
+                    icon,
+                    if a == All && self.source.is_none() && self.temporary.is_none() {
+                        1
+                    } else {
+                        0
+                    },
+                )
+            }
+        } else {
+            let side = c.px(32);
+            DrawIconEx(
+                c.dc,
+                c.px(19),
+                c.px(15),
+                frames_icon(side),
+                side,
+                side,
+                0,
+                None,
+                DI_NORMAL,
+            );
+            c.text(Box2(60, 10, 102, 42), "Frames", -21, WHITE, false);
+            c.btn(Box2(165, 14, 36, 34), Sidebar, "\u{e700}", 0);
+            c.nav(
+                67,
+                "\u{e80a}",
+                "Library",
+                All,
+                self.source.is_none() && self.temporary.is_none(),
+            );
+            c.nav(107, "\u{e8e5}", "Open file", File, false);
+            c.fill(Box2(20, 157, 176, 1), CARD, 0);
+            c.text(Box2(24, 169, 120, 34), "Folders", -14, MUTED, false);
+            c.text(
+                Box2(163, 169, 34, 34),
+                if self.folders_open {
+                    "\u{e70d}"
+                } else {
+                    "\u{e76c}"
+                },
+                12,
+                MUTED,
+                true,
+            );
+            c.hits.push((Box2(12, 169, 192, 34), FoldersToggle));
+            let n = ((h - 315) / 39).max(1);
+            self.side_scroll = self
+                .side_scroll
+                .clamp(0, (self.folders.active.len() as i32 - n).max(0));
+            let mut y = 207;
+            if self.folders_open {
+                for (i, p) in self
+                    .folders
+                    .active
+                    .iter()
+                    .enumerate()
+                    .skip(self.side_scroll as _)
+                    .take(n as _)
+                {
+                    c.folder(y, &name(p), i, self.source == Some(i));
+                    y += 39;
+                }
+            }
+            c.nav(y + 3, "\u{e710}", "Add folder", Add, false);
+            c.nav(h - 51, "\u{e897}", "Shortcuts", Help, self.help);
         }
-        if self.folders.active.is_empty() {
-            c.nav(242, "\u{e8b7}", "Add folder", Add, false)
-        }
-        c.nav(h - 62, "\u{e765}", "Shortcuts", Help, self.help);
-        let x = 248;
-        let span = w - x - 32;
+        let x = rail + 20;
+        let span = w - x - 20;
+        let compact = span < 672;
+        let sw = if compact {
+            (span - 416).clamp(80, 148)
+        } else {
+            (span - 538).clamp(125, 260)
+        };
+        let sx = w - 20 - sw;
+        let step = if compact { 33 } else { 37 };
+        let controls = sx - 4 - step * 4;
+        let tabs = controls - if compact { 147 } else { 234 };
         let title = self
             .temporary
             .as_ref()
             .or_else(|| self.source.and_then(|i| self.folders.active.get(i)))
             .map_or("Library".into(), |p| name(p));
-        c.text(Box2(x, 20, span - 270, 46), &title, -30, WHITE, false);
-        let status = if !self.err.is_empty() {
-            self.err.clone()
-        } else if self.busy {
-            "Looking for photos and videos…".into()
-        } else if self.errors > 0 {
-            format!(
-                "{} items   ·   {} folders unavailable",
-                self.list.len(),
-                self.errors
-            )
+        let count = if self.busy {
+            "…".into()
         } else {
-            format!("{} items", self.list.len())
+            self.list.len().to_string()
         };
-        c.text(Box2(x, 65, span, 22), &status, 14, MUTED, false);
-        c.btn(Box2(w - 296, 32, 38, 38), Refresh, "\u{e72c}", 0);
-        if !self.list.is_empty() {
-            c.btn(Box2(w - 248, 32, 98, 38), Slide, "Slideshow", 3)
-        }
-        c.btn(Box2(w - 140, 32, 108, 38), Add, "Add folder", 2);
-        for (i, label) in ["All", "Photos", "Videos"].iter().enumerate() {
-            let b = [(0, 52), (60, 78), (146, 78)][i];
-            c.btn(
-                Box2(x + b.0, 104, b.1, 33),
-                Filter(i as u8),
-                label,
-                if self.filter == i as u8 { 1 } else { 0 },
-            )
-        }
-        c.btn(
-            Box2(x + 232, 104, 38, 33),
-            Filter(3),
+        let cw = count.len() as i32 * 8 + 16;
+        let available = (tabs - x - cw - 14).max(40);
+        c.text(
+            Box2(x, 12, available, 38),
+            &title,
+            if compact { -16 } else { -20 },
+            WHITE,
+            false,
+        );
+        let font_size = if compact { -16 } else { -20 };
+        let old = SelectObject(
+            c.dc,
+            (*c.fonts
+                .get(&(font_size, false))
+                .unwrap_or(&HFONT::default()))
+            .into(),
+        );
+        let mut sz = SIZE::default();
+        GetTextExtentPoint32W(c.dc, &title.encode_utf16().collect::<Vec<_>>(), &mut sz);
+        SelectObject(c.dc, old);
+        let cx = x + ((sz.cx as f64 / c.s).ceil() as i32).min(available) + 8;
+        c.fill(Box2(cx, 20, cw, 23), CARD, 11);
+        c.text(Box2(cx, 20, cw, 23), &count, -12, MUTED, true);
+        let mut tx = tabs;
+        for (i, label) in [
+            "All",
+            "Photos",
+            "Videos",
             if self.filter == 3 {
                 "\u{eb52}"
             } else {
                 "\u{eb51}"
             },
-            if self.filter == 3 { 1 } else { 0 },
+        ]
+        .iter()
+        .enumerate()
+        {
+            let width = if compact { 34 } else { [43, 69, 66, 34][i] };
+            let text = if compact {
+                ["All", "\u{eb9f}", "\u{e714}", *label][i]
+            } else {
+                label
+            };
+            c.btn(
+                Box2(tx, 15, width, 32),
+                Filter(i as u8),
+                text,
+                if self.filter == i as u8 { 1 } else { 0 },
+            );
+            tx += width + 2;
+        }
+        let sort_box = Box2(controls + step, 15, step - 2, 32);
+        let view_box = Box2(controls + step * 2, 15, step - 2, 32);
+        if !self.list.is_empty() {
+            c.btn(Box2(controls, 15, step - 2, 32), Slide, "\u{e786}", 0)
+        }
+        c.btn(
+            sort_box,
+            Sort,
+            "\u{e8cb}",
+            if self.menu == Some(Sort) { 1 } else { 0 },
         );
-        let sw = (span - 370).clamp(80, 294);
-        let sx = w - 122 - sw;
-        let search_box = Box2(sx, 104, sw, 33);
+        let view_hot = self.hover == Some(View) || self.menu == Some(View);
+        if view_hot {
+            c.fill(view_box, 0x39324f, 8)
+        }
+        let ink = if view_hot { LILAC } else { WHITE };
+        let vx = view_box.0 + (view_box.2 - 18) / 2;
+        for (row, split) in (if self.tiles { [6, 10] } else { [8, 8] })
+            .into_iter()
+            .enumerate()
+        {
+            let y = 22 + row as i32 * 10;
+            c.fill(Box2(vx, y, split, 8), ink, 2);
+            c.fill(Box2(vx + split + 2, y, 16 - split, 8), ink, 2);
+        }
+        c.hits.push((view_box, View));
+        c.btn(
+            Box2(controls + 3 * step, 15, step - 2, 32),
+            Refresh,
+            "\u{e72c}",
+            0,
+        );
+        let search_box = Box2(sx, 15, sw, 32);
         c.fill(search_box, if self.search { 0x39324f } else { CARD }, 8);
         c.hits.push((search_box, Search));
-        c.text(Box2(sx + 4, 104, 26, 33), "\u{e721}", 14, LILAC, true);
-        let input = if self.query.is_empty() && !self.search {
-            if sw >= 155 {
+        c.text(Box2(sx + 3, 15, 25, 32), "\u{e721}", 14, LILAC, true);
+        let clear = self.search || !self.query.is_empty();
+        let input = if !clear {
+            if sw >= 160 {
                 "Search   Ctrl+F".into()
             } else {
                 "Search".into()
@@ -407,40 +530,32 @@ impl App {
         } else {
             format!("{}{}", self.query, if self.search { "|" } else { "" })
         };
-        let clear = self.search || !self.query.is_empty();
         c.text(
-            Box2(sx + 31, 104, sw - if clear { 60 } else { 35 }, 33),
+            Box2(sx + 29, 15, sw - if clear { 57 } else { 32 }, 32),
             &input,
             14,
             if clear { WHITE } else { MUTED },
             false,
         );
         if clear {
-            c.btn(Box2(sx + sw - 28, 106, 27, 29), ClearSearch, "\u{e711}", 0)
+            c.btn(Box2(sx + sw - 27, 17, 26, 28), ClearSearch, "\u{e711}", 0)
         }
-        let sort_box = Box2(w - 114, 104, 37, 33);
-        let view_box = Box2(w - 69, 104, 37, 33);
-        c.btn(
-            sort_box,
-            Sort,
-            "\u{e8cb}",
-            if self.menu == Some(Sort) { 1 } else { 3 },
-        );
-        let view_hot = self.hover == Some(View) || self.menu == Some(View);
-        c.fill(view_box, if view_hot { 0x39324f } else { CARD }, 8);
-        let ink = if view_hot { LILAC } else { WHITE };
-        for (row, split) in (if self.tiles { [6, 10] } else { [8, 8] })
-            .into_iter()
-            .enumerate()
-        {
-            let y = 112 + row as i32 * 10;
-            c.fill(Box2(w - 60, y, split, 8), ink, 2);
-            c.fill(Box2(w - 60 + split + 2, y, 16 - split, 8), ink, 2);
-        }
-        c.hits.push((view_box, View));
+        let warning = if !self.err.is_empty() {
+            self.err.clone()
+        } else if self.errors > 0 {
+            format!("{} folders unavailable", self.errors)
+        } else {
+            String::new()
+        };
+        let start = if warning.is_empty() {
+            62
+        } else {
+            c.text(Box2(x, 53, span, 24), &warning, 13, 0xffbf95, false);
+            84
+        };
         if self.list.is_empty() {
             let m = x + span / 2;
-            let y = (h + 146) / 2;
+            let y = (h + start) / 2;
             c.fill(Box2(m - 48, y - 119, 82, 66), 0x494162, 12);
             c.fill(Box2(m - 34, y - 106, 82, 66), LILAC, 12);
             c.text(
@@ -497,14 +612,14 @@ impl App {
                     self.scroll += new.1 - top;
                 }
             }
-            self.max = (self.layout.height - (h - 164)).max(0);
+            self.max = (self.layout.height - (h - start - 5)).max(0);
             self.scroll = self.scroll.clamp(0, self.max);
             let save = SaveDC(c.dc);
-            IntersectClipRect(c.dc, c.px(216), c.px(152), c.px(w), c.px(h));
+            IntersectClipRect(c.dc, c.px(rail), c.px(start - 4), c.px(w), c.px(h));
             let mut jobs = vec![];
             for i in self.layout.first(self.scroll)..self.list.len() {
                 let Box2(offset, top, tw, th) = self.layout.cells[i];
-                let y = 159 + top - self.scroll;
+                let y = start + top - self.scroll;
                 if y > h {
                     break;
                 }
@@ -589,9 +704,9 @@ impl App {
                 c.hits.push((
                     Box2(
                         left,
-                        y.max(152),
+                        y.max(start - 4),
                         tw,
-                        (th + caption - (152 - y).max(0)).max(0),
+                        (th + caption - (start - 4 - y).max(0)).max(0),
                     ),
                     Open(i),
                 ));
@@ -599,12 +714,13 @@ impl App {
             self.pool.replace(true, self.scan, jobs);
             RestoreDC(c.dc, save);
             if self.max > 0 {
-                let size = ((h - 160) * (h - 160) / (h - 160 + self.max)).max(24);
+                let size = ((h - start - 2) * (h - start - 2) / (h - start - 2 + self.max)).max(24);
                 c.fill(
                     Box2(
                         w - 11,
-                        155 + ((h - 160 - size) as i64 * self.scroll as i64 / self.max as i64)
-                            as i32,
+                        start
+                            + ((h - start - 2 - size) as i64 * self.scroll as i64 / self.max as i64)
+                                as i32,
                         5,
                         size,
                     ),
@@ -619,8 +735,8 @@ impl App {
             c.hits.push((sort_box, Sort));
             c.hits.push((view_box, View));
             let sorting = menu == Sort;
-            let left = if sorting { w - 285 } else { w - 240 };
-            let top = 143;
+            let left = if sorting { sort_box.0 } else { view_box.0 }.min(w - 224);
+            let top = 53;
             let height = if sorting { 211 } else { 131 };
             c.fill(Box2(left - 1, top - 1, 210, height + 2), 0x454451, 13);
             c.fill(Box2(left, top, 208, height), SIDE, 12);
@@ -678,7 +794,7 @@ impl App {
             c.btn(Box2(l + 390, t + 18, 36, 36), CloseHelp, "\u{e711}", 0);
             for (i, (key, action)) in [
                 ("Ctrl + O  /  Ctrl + L", "Open file  /  Add folder"),
-                ("Ctrl + F", "Search library"),
+                ("Ctrl + F  /  Ctrl + B", "Search  /  Toggle sidebar"),
                 ("F  /  I  /  E", "Favorite  /  Info  /  Explorer"),
                 ("←   →", "Previous  /  Next"),
                 ("F11  /  Double-click", "Toggle full screen"),
