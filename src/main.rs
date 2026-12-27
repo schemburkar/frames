@@ -870,6 +870,11 @@ impl App {
 
 thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
 unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if matches!(msg, WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR)
+        && let Some(result) = menus::message(msg, w, l)
+    {
+        return result;
+    }
     if msg == WM_DESTROY {
         PostQuitMessage(0);
         return LRESULT(0);
@@ -1423,6 +1428,16 @@ fn responsiveness() {
         assert!(!a.hits.iter().any(|(_, act)| matches!(act, Act::Root(_))));
         a.act(Act::FoldersToggle);
         a.scale = 1.25;
+        a.paint();
+        let hit = |action| a.hits.iter().find(|(_, act)| *act == action).unwrap().0;
+        let help = hit(Act::Help);
+        let toggle = hit(Act::Sidebar);
+        assert_eq!(help.1, toggle.1);
+        assert!(help.0 + help.2 <= toggle.0);
+        let photos = hit(Act::Filter(1));
+        assert!(photos.2 > 69 && hit(Act::Filter(2)).0 - photos.0 - photos.2 > 2);
+        a.hover = Some(Act::Root(0));
+        a.folder_tip = Some(0);
         a.paint();
         let span = a.layout.span;
         a.act(Act::Sidebar);

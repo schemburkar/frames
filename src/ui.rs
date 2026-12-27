@@ -12,6 +12,64 @@ const LILAC: u32 = 0xbca9ff;
 fn rgb(c: u32) -> COLORREF {
     COLORREF(c.swap_bytes() >> 8)
 }
+pub fn menu_background() -> COLORREF {
+    rgb(SIDE)
+}
+
+pub unsafe fn popup_row(
+    dc: HDC,
+    rect: RECT,
+    scale: f64,
+    label: &str,
+    icon: &str,
+    hot: bool,
+    checked: bool,
+) {
+    let saved = SaveDC(dc);
+    SetBkMode(dc, TRANSPARENT);
+    let base = CreateSolidBrush(menu_background());
+    FillRect(dc, &rect, base);
+    DeleteObject(base.into());
+    let mut c = Canvas {
+        dc,
+        s: scale,
+        hits: vec![],
+        hover: None,
+        fonts: HashMap::new(),
+    };
+    let unit = |n: i32| (n as f64 / scale).round() as i32;
+    let (x, y, width) = (
+        unit(rect.left),
+        unit(rect.top),
+        unit(rect.right - rect.left),
+    );
+    if hot || checked {
+        let color = match (hot, checked) {
+            (true, true) => 0x4b4168,
+            (_, true) => 0x39324f,
+            _ => 0x30313c,
+        };
+        c.fill(Box2(x + 5, y + 2, width - 10, 36), color, 7);
+    }
+    c.text(
+        Box2(x + 11, y, 30, 40),
+        icon,
+        16,
+        if checked || hot { LILAC } else { 0xc5c3d3 },
+        true,
+    );
+    c.text(
+        Box2(x + 47, y, width - 56, 40),
+        label,
+        if checked { -14 } else { 14 },
+        if checked { LILAC } else { WHITE },
+        false,
+    );
+    RestoreDC(dc, saved);
+    for font in c.fonts.values() {
+        DeleteObject((*font).into());
+    }
+}
 struct Canvas {
     dc: HDC,
     s: f64,
